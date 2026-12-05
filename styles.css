@@ -2,6 +2,12 @@
 html, body {
   width: 100%; height: 100%; overflow: hidden;
   overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+}
+/* Make body the clipping box for every absolutely positioned HUD element. Without this,
+   banners scaling in and toasts sliding in from off-screen widen the page for a moment,
+   and mobile browsers zoom the whole page out to fit it (the "resize flash"). */
+body {
+  position: fixed; inset: 0; overflow: hidden; overflow: clip;
   background: #03040a;
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   color: #e8f1ff;
@@ -543,6 +549,12 @@ canvas {
   #topBtns { top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); gap: 5px; }
   #topBtns button { width: 36px; height: 36px; font-size: 15px; border-radius: 9px; border-width: 2px; }
   #combo { top: calc(52px + env(safe-area-inset-top)); right: 10px; font-size: 22px; }
+  #banner { padding: 0 10px; }
+  #banner h2 { letter-spacing: 2px; }
+  #banner p { letter-spacing: 1.5px; }
+  #toasts { right: 8px; left: auto; max-width: calc(100% - 16px); }
+  .toast { min-width: 0; max-width: 240px; padding: 6px 10px; }
+  .toast .tn { font-size: 13px; }
 
   #actionBar {
     left: calc(6px + env(safe-area-inset-left)); right: calc(6px + env(safe-area-inset-right));
