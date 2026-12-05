@@ -438,12 +438,32 @@ window.addEventListener('DOMContentLoaded', () => {
     document.getElementById('glWarn').classList.remove('hidden');
   }
 
+  // Size the canvases from the box the browser actually laid them out in. On phones,
+  // innerWidth/innerHeight can disagree with the CSS 100% box (URL bar showing/hiding,
+  // and stale values mid-rotation on iOS), which stretched the 3D view and misaligned the
+  // 2D overlay. Measure once per frame and re-check after rotation settles.
+  const glCanvasEl = document.getElementById('glCanvas');
+  let resizeQueued = false;
+  function applyResize() {
+    resizeQueued = false;
+    const w = glCanvasEl.clientWidth || document.documentElement.clientWidth || window.innerWidth;
+    const h = glCanvasEl.clientHeight || document.documentElement.clientHeight || window.innerHeight;
+    renderer.resize(w, h);
+    overlay.resize(w, h);
+  }
   function onResize() {
-    renderer.resize(window.innerWidth, window.innerHeight);
-    overlay.resize(window.innerWidth, window.innerHeight);
+    if (resizeQueued) return;
+    resizeQueued = true;
+    requestAnimationFrame(applyResize);
   }
   window.addEventListener('resize', onResize);
-  onResize();
+  window.addEventListener('orientationchange', () => {
+    onResize();
+    setTimeout(onResize, 250);
+    setTimeout(onResize, 600);
+  });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
+  applyResize();
   ui.syncOverlays();
 
   // Keyboard bindings

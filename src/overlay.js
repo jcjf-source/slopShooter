@@ -325,7 +325,14 @@ export class UIOverlay {
   _drawRadar(ctx, game) {
     const rw = 82, rh = 116;
     const rx = this.w - rw - 12;
-    const ry = this.h - rh - 14;
+    let bottom = this.h - 14;
+    // On phones the action bar spans the full width: lift the radar above it instead of under it.
+    const bar = this._actionBar || (this._actionBar = document.getElementById('actionBar'));
+    if (bar && !bar.classList.contains('hidden')) {
+      const r = bar.getBoundingClientRect();
+      if (r.height > 0 && r.right > rx && r.top < bottom) bottom = r.top - 8;
+    }
+    const ry = bottom - rh;
     ctx.save();
     ctx.fillStyle = 'rgba(6, 12, 28, 0.72)';
     ctx.strokeStyle = 'rgba(63, 246, 255, 0.32)';
