@@ -1,0 +1,888 @@
+// Squad Surge — Headless Balance & Gameplay Tuning Simulator
+// Usage:
+//   npm run sim                                   (Full balance dashboard: 4 policies + 6-weapon parity + wave telemetry)
+//   npm run sim:deep                              (Ultra-fast Wave 1..1000 deep scaling & overflow simulator)
+//   npm run sim -- --mode=deep --max-wave=5000    (Deep macro sim up to any wave in milliseconds!)
+//   npm run sim -- --mode=policies --runs=5 --fast
+//   npm run sim -- --mode=weapons --runs=3
+//   npm run sim -- --mode=waves --policy=balanced --max-wave=25 --fast
+
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+  clear: () => store.clear(),
+};
+
+import { Game } from '../src/game.js';
+import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, computeWeaponProfile, getStatSynergy } from '../src/data.js';
+import { Boss, GatePair } from '../src/entities.js';
+import { DIVIDER_X, DIVIDER_Y_MAX, clamp, fmtNum, waveScale, weightedPick } from '../src/utils.js';
+
+// ============================================================================
+// Deterministic Mulberry32 PRNG
+// ============================================================================
+const ORIG_RANDOM = Math.random;
+function setSeed(seed) {
+  let a = seed >>> 0;
+  Math.random = function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function restoreRandom() {
+  Math.random = ORIG_RANDOM;
+}
+
+// ============================================================================
+// CLI Argument Parser
+// ============================================================================
+function parseArgs(argv) {
+  const opts = {
+    mode: 'full',       // full | policies | weapons | waves | deep
+    policy: 'balanced', // afk | casual | balanced | greedy
+    runs: 3,
+    maxWave: 15,
+    maxSeconds: 600,
+    seed: 1337,
+    fast: false,
+    json: false,
+  };
+  for (const arg of argv) {
+    if (arg === '--json') opts.json = true;
+    else if (arg === '--fast') opts.fast = true;
+    else if (arg.startsWith('--mode=')) opts.mode = arg.slice(7);
+    else if (arg.startsWith('--policy=')) opts.policy = arg.slice(9);
+    else if (arg.startsWith('--runs=')) opts.runs = Math.max(1, Number(arg.slice(7)) || 1);
+    else if (arg.startsWith('--max-wave=')) opts.maxWave = Math.max(1, Number(arg.slice(11)) || 15);
+    else if (arg.startsWith('--max-seconds=')) opts.maxSeconds = Math.max(10, Number(arg.slice(14)) || 600);
+    else if (arg.startsWith('--seed=')) opts.seed = Number(arg.slice(7)) || 1337;
+  }
+  return opts;
+}
+
+// ============================================================================
+// Headless Game Harness
+// ============================================================================
+function createHeadlessGame() {
+  const renderer = {
+    supported: true, scroll: 0, time: 0, chromatic: 0, overdrive: 0, bossDanger: 0,
+    setBiome() {}, updateCamera() {}, getSurfaceHeight() { return 0; },
+    project(x, y) { return { x, y, s: 1, visible: true }; },
+    unproject(x, y) { return { x, y }; },
+    beginFrame() {}, pushMesh() {}, pushGate() {}, pushGlow() {}, pushStreak() {}, pushRing() {}, render() {},
+  };
+  const overlay = { draw() {} };
+  const audio = {
+    unlock() {}, setMute() {}, shoot() {}, hit() {}, kill() {}, coin() {},
+    gateTick() {}, gateClaim() {}, explode() {}, dash() {}, overdrive() {},
+    levelUp() {}, bossWarn() {}, bossPhase() {}, hurt() {}, merge() {}, updateMusic() {},
+  };
+  const ui = {
+    toast() {}, showBanner() {}, showDraft() {}, hideDraft() {},
+    showGameOver() {}, syncOverlays() {}, updateHud() {}, syncButtons() {},
+  };
+  const input = {
+    moveX: 0, moveY: 0,
+    axis() { return { x: this.moveX, y: this.moveY }; },
+    pointer: { x: 200, y: 200, hasMoved: false },
+    touch: { active: false },
+  };
+  store.clear();
+  const game = new Game(renderer, overlay, audio, ui);
+  return { game, input };
+}
+
+// Smart perk priority for AI players
+const PERK_PRIORITY = [
+  'multishot', 'overclock', 'heavy', 'supercrit', 'reinforce',
+  'chain', 'drones', 'homing', 'pierce_all', 'ricochet', 'execute', 'boss_slayer',
+];
+
+const PERK_STAT_MAP = { heavy: 'dmg', overclock: 'rof', supercrit: 'crit', multishot: 'triple' };
+
+function isGateBeneficial(gp, game, lockedWeapon = null) {
+  if (!gp || !gp.slot || gp.slot.claimed) return false;
+  if (gp.slot.weapon) {
+    if (lockedWeapon && gp.slot.weapon !== lockedWeapon) return false;
+    if (gp.slot.weapon === game.weaponId) return true;
+    // Only swap to a different weapon if it improves or matches our current build
+    const curW = WEAPON_MAP[game.weaponId];
+    const newW = WEAPON_MAP[gp.slot.weapon];
+    const curP = computeWeaponProfile(curW, game.stats);
+    const newP = computeWeaponProfile(newW, game.stats);
+    const curScore = curP.effDmg * curP.effRof * (1 + curP.effCrit * (curP.effCritMult - 1));
+    const newScore = newP.effDmg * newP.effRof * (1 + newP.effCrit * (newP.effCritMult - 1));
+    return newScore >= curScore * 0.95 || (gp.slot.rar > game.weaponRar && newScore >= curScore * 0.85);
+  }
+  if (gp.slot.def) {
+    return getStatSynergy(game.weaponId, gp.slot.def.id) !== 'nerf';
+  }
+  return true;
+}
+
+function chooseBestDraft(choices, policy, weaponId) {
+  if (policy === 'afk') return 0;
+  if (policy === 'random' || policy === 'all_gates') return Math.floor(Math.random() * choices.length);
+  let bestIdx = 0, bestScore = -999;
+  for (let i = 0; i < choices.length; i++) {
+    const p = choices[i];
+    const rank = PERK_PRIORITY.indexOf(p.id);
+    let score = policy === 'casual' ? 0 : (rank === -1 ? 0 : PERK_PRIORITY.length - rank);
+    if (PERK_STAT_MAP[p.id]) {
+      const syn = getStatSynergy(weaponId, PERK_STAT_MAP[p.id]);
+      if (syn === 'best') score += 12;
+      else if (syn === 'nerf') score -= 50;
+    }
+    if (score > bestScore) { bestScore = score; bestIdx = i; }
+  }
+  return bestIdx;
+}
+
+// ============================================================================
+// AI Player Controller (simulates real human movement, lane switching & choices)
+// ============================================================================
+function drivePlayer(game, input, policy, lockedWeapon = null) {
+  const sq = game.squad;
+  input.moveX = 0;
+  input.moveY = 0;
+
+  if (policy === 'afk') {
+    game.autoAim = true;
+    return;
+  }
+
+  game.autoAim = true;
+
+  // Recruit soldiers with coins when affordable
+  if (policy === 'random') {
+    if (game.coins >= game.getRecruitCost() && Math.random() < 0.05) game.recruit();
+  } else if (policy === 'balanced' || policy === 'greedy' || policy === 'all_gates' || policy === 'no_gates' || (policy === 'casual' && game.coins >= game.getRecruitCost() * 1.4)) {
+    if (game.coins >= game.getRecruitCost()) game.recruit();
+  }
+
+  // Trigger Overdrive on bosses or dense threats
+  if (game.odCharge >= 100 && game.overdrive <= 0) {
+    if (policy === 'random' ? Math.random() < 0.05 : (game.boss || game.enemies.length >= 18)) game.triggerOverdrive();
+  }
+
+  // Measure closest left-lane threat & breached threats
+  let maxEnemyY = -999;
+  let nearestThreat = null;
+  let nearestThreatDist = Infinity;
+  for (const e of game.enemies) {
+    if (e.y > maxEnemyY) maxEnemyY = e.y;
+    const d = Math.hypot(e.x - sq.x, e.y - sq.y);
+    if (d < nearestThreatDist) { nearestThreatDist = d; nearestThreat = e; }
+  }
+
+  // Emergency Phase Dash if an enemy or boss is right on top of squad
+  if (sq.dashCd <= 0 && nearestThreat && nearestThreatDist < 72 && policy !== 'casual') {
+    const awayX = sq.x >= nearestThreat.x ? 1 : -1;
+    game.triggerDash({ x: awayX, y: 0.3 });
+  }
+
+  // Find best upcoming right-side gate & detect any approaching avoided gate to dodge
+  let nextGate = null;
+  let nerfGateIncoming = false;
+  for (const gp of game.gates) {
+    if (gp.slot.claimed) continue;
+    let wantGate;
+    if (policy === 'all_gates') {
+      wantGate = true; // Silly bot: grabs EVERY gate, nerfs and all!
+    } else if (policy === 'no_gates') {
+      wantGate = false; // Silly bot: refuses to ever touch a gate!
+    } else if (policy === 'random') {
+      if (gp._randWant === undefined) gp._randWant = Math.random() < 0.5;
+      wantGate = gp._randWant;
+    } else {
+      wantGate = isGateBeneficial(gp, game, lockedWeapon);
+    }
+    if (!wantGate) {
+      if (gp.y > sq.y - 165 && gp.y < sq.y + 45) nerfGateIncoming = true;
+      continue;
+    }
+    if (gp.y > -260 && gp.y < sq.y + 24) {
+      if (!nextGate || gp.y > nextGate.y) nextGate = gp;
+    }
+  }
+
+  // Decide target (tx, ty) based on playstyle
+  let tx = 200;
+  let ty = 690;
+
+  if (policy === 'no_gates') {
+    // Strictly stays on Left Combat Lane, kites hordes, never grabs a single gate
+    tx = nearestThreat ? clamp(nearestThreat.x < 190 ? 270 : 120, 70, 325) : 200;
+    ty = maxEnemyY > 560 ? 745 : 675;
+  } else if (policy === 'all_gates') {
+    // Rushes every single right-side gate indiscriminately (even nerfs!)
+    if (nextGate) {
+      tx = nextGate.cx;
+      ty = nextGate.y > sq.y - 90 ? clamp(nextGate.y, 560, 760) : 680;
+    } else {
+      tx = nearestThreat ? clamp(nearestThreat.x < 190 ? 270 : 120, 70, 325) : 200;
+      ty = maxEnemyY > 560 ? 745 : 675;
+    }
+  } else if (policy === 'random') {
+    // Chaotic: flips a coin per gate and wanders randomly when idle
+    if (nerfGateIncoming) {
+      tx = 180;
+      ty = 700;
+    } else if (nextGate) {
+      tx = nextGate.cx;
+      ty = clamp(nextGate.y + 40, 560, 750);
+    } else {
+      tx = 190 + Math.sin(game.time * 2.3) * 110;
+      ty = 660 + Math.cos(game.time * 1.7) * 70;
+    }
+  } else if (nerfGateIncoming) {
+    // Dodge back to the Left Combat Lane so we never touch a nerf or off-build gate
+    tx = nearestThreat ? clamp(nearestThreat.x < 190 ? 270 : 120, 70, 315) : 200;
+    ty = Math.max(DIVIDER_Y_MAX + 65, 690);
+  } else if (policy === 'greedy') {
+    // Camps right lane for beneficial gates unless enemies breach past the divider
+    const breached = maxEnemyY > DIVIDER_Y_MAX + 30;
+    if (nextGate && !breached) {
+      tx = nextGate.cx;
+      ty = clamp(nextGate.y + 180, 580, 750);
+    } else if (nearestThreat && breached) {
+      tx = clamp(nearestThreat.x < 220 ? 290 : 120, 60, 330);
+      ty = 720;
+    } else {
+      tx = nextGate ? nextGate.cx : 200;
+      ty = 690;
+    }
+  } else if (policy === 'balanced') {
+    // Smart tradeoff: shift Right to pump & claim beneficial gates when Left horde isn't immediately breaching
+    const safeToGoRight = maxEnemyY < (game.boss ? 560 : 510) || (nextGate && nextGate.y > sq.y - 120 && maxEnemyY < 610);
+    if (nextGate && safeToGoRight) {
+      tx = nextGate.cx;
+      ty = nextGate.y > sq.y - 80 ? clamp(nextGate.y, 560, 760) : 680;
+    } else {
+      // Hold Left lane & kite laterally away from closest enemy
+      tx = nearestThreat ? clamp(nearestThreat.x < 190 ? 270 : 120, 70, 325) : 200;
+      ty = maxEnemyY > 560 ? 745 : 675;
+    }
+  } else if (policy === 'casual') {
+    // Mostly stays Left, occasionally grabs a beneficial gate that's about to pass if horde is calm
+    if (nextGate && nextGate.y > 420 && maxEnemyY < 470) {
+      tx = nextGate.cx;
+      ty = 695;
+    } else {
+      tx = 200 + Math.sin(game.time * 0.9) * 80;
+      ty = 695;
+    }
+  }
+
+  // Steer smoothly toward (tx, ty) while routing below DIVIDER_Y_MAX to cross lanes
+  const crossingLanes = (sq.x < DIVIDER_X && tx >= DIVIDER_X) || (sq.x >= DIVIDER_X && tx < DIVIDER_X);
+  if (crossingLanes && sq.y < DIVIDER_Y_MAX + 30) {
+    ty = DIVIDER_Y_MAX + 60;
+    tx = sq.x;
+  }
+
+  const dx = tx - sq.x;
+  const dy = ty - sq.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist > 10) {
+    input.moveX = clamp(dx / dist, -1, 1);
+    input.moveY = clamp(dy / dist, -1, 1);
+  }
+}
+
+// ============================================================================
+// Single Run Simulator
+// ============================================================================
+function simulateRun({ policy = 'balanced', seed = 1337, maxWave = 15, maxSeconds = 600, lockedWeapon = null, fast = false } = {}) {
+  setSeed(seed);
+  const { game, input } = createHeadlessGame();
+  if (fast) {
+    // Strip pure-visual allocations (sparks, rings, floatTexts, beams) for ~4x faster real-physics sim
+    game.spawnSpark = () => {};
+    game.spawnGlowParticle = () => {};
+    game.spawnRing = () => {};
+    game.addFloatText = () => {};
+    game.beams.push = () => 0;
+  }
+  game.startRun(1);
+  if (lockedWeapon) {
+    game.weaponId = lockedWeapon;
+    game.weaponRar = 0;
+    game.weaponMk = 1;
+  }
+
+  const dt = fast ? 1 / 20 : 1 / 30;
+  const maxSteps = Math.floor(maxSeconds / dt);
+
+  let curWave = 1;
+  let waveStartTime = 0;
+  let waveStartKills = 0;
+  let waveStartSquad = game.squad.count;
+  let waveGatesClaimed = 0;
+  let waveGateTiers = 0;
+  let totalGatesClaimed = 0;
+  let totalGateTiers = 0;
+  let peakSquad = game.squad.count;
+  let dpsAtW5 = 0;
+  let bossStartTime = null;
+  let bossKills = 0;
+  let draftsPicked = 0;
+  const waveLog = [];
+
+  // Track gate claims & evolutions via lightweight wrapper
+  const origGateClaim = game.audio.gateClaim;
+  game.audio.gateClaim = () => {
+    waveGatesClaimed++;
+    totalGatesClaimed++;
+    origGateClaim();
+  };
+  const origGateTick = game.audio.gateTick;
+  game.audio.gateTick = () => {
+    waveGateTiers++;
+    totalGateTiers++;
+    origGateTick();
+  };
+
+  const t0 = performance.now();
+  let steps = 0;
+
+  for (let s = 0; s < maxSteps; s++) {
+    if (game.state === 'over') break;
+    if (game.wave > maxWave) break;
+
+    if (game.state === 'draft' && game.draftChoices.length > 0) {
+      const idx = chooseBestDraft(game.draftChoices, policy, game.weaponId);
+      game.pickDraft(idx);
+      draftsPicked++;
+      continue;
+    }
+
+    if (lockedWeapon && game.weaponId !== lockedWeapon) {
+      game.weaponId = lockedWeapon;
+    }
+
+    drivePlayer(game, input, policy, lockedWeapon);
+    game.update(dt, input);
+    steps++;
+
+    if (game.squad.count > peakSquad) peakSquad = game.squad.count;
+    if (game.boss && bossStartTime === null) bossStartTime = game.time;
+    if (!game.boss && bossStartTime !== null) {
+      bossKills++;
+      bossStartTime = null;
+    }
+
+    // Record completed wave telemetry
+    if (game.wave > curWave) {
+      if (curWave === 5) dpsAtW5 = Math.round(game.estimateDps() * 4);
+      waveLog.push({
+        wave: curWave,
+        clearSec: +(game.time - waveStartTime).toFixed(1),
+        squadEnd: game.squad.count,
+        squadDelta: game.squad.count - waveStartSquad,
+        estDps: Math.round(game.estimateDps() * 4),
+        kills: game.kills - waveStartKills,
+        gatesClaimed: waveGatesClaimed,
+        gateEvos: waveGateTiers,
+        level: game.level,
+        weapon: game.weaponId,
+        isBoss: curWave % 5 === 0,
+      });
+      curWave = game.wave;
+      waveStartTime = game.time;
+      waveStartKills = game.kills;
+      waveStartSquad = game.squad.count;
+      waveGatesClaimed = 0;
+      waveGateTiers = 0;
+    }
+  }
+
+  const simMs = performance.now() - t0;
+  restoreRandom();
+
+  const survived = game.state !== 'over' && game.wave > maxWave;
+  return {
+    policy,
+    lockedWeapon,
+    seed,
+    survived,
+    waveReached: Math.min(game.wave, maxWave),
+    diedOnWave: game.state === 'over' ? game.wave : null,
+    durationSec: +game.time.toFixed(1),
+    kills: game.kills,
+    bossKills,
+    peakSquad,
+    endSquad: game.squad.count,
+    level: game.level,
+    draftsPicked,
+    totalGatesClaimed,
+    totalGateTiers,
+    dpsAtW5: dpsAtW5 || Math.round(game.estimateDps() * 4),
+    endWeapon: game.weaponId,
+    simMs: +simMs.toFixed(1),
+    msPerFrame: +(simMs / Math.max(1, steps)).toFixed(4),
+    waveLog,
+  };
+}
+
+// ============================================================================
+// Formatting & Diagnostics
+// ============================================================================
+function avg(arr) {
+  return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+}
+
+function pad(str, len, right = false) {
+  const s = String(str);
+  return right ? s.padStart(len) : s.padEnd(len);
+}
+
+function printPolicySummary(resultsByPolicy) {
+  console.log('\n=== 1. PLAYSTYLE COMPARISON (Wave 1..' + resultsByPolicy.maxWave + ') ===');
+  console.log(
+    pad('Policy', 11) +
+    pad('Win%', 7, true) +
+    pad('AvgWave', 9, true) +
+    pad('Time(s)', 9, true) +
+    pad('Kills', 8, true) +
+    pad('PeakSq', 8, true) +
+    pad('Gates', 7, true) +
+    pad('Evos', 7, true) +
+    pad('Lvl', 6, true) +
+    pad('Bosses', 8, true)
+  );
+  console.log('-'.repeat(80));
+  for (const [policy, runs] of Object.entries(resultsByPolicy.groups)) {
+    const winPct = Math.round((runs.filter((r) => r.survived).length / runs.length) * 100);
+    console.log(
+      pad(policy, 11) +
+      pad(`${winPct}%`, 7, true) +
+      pad(avg(runs.map((r) => r.waveReached)).toFixed(1), 9, true) +
+      pad(avg(runs.map((r) => r.durationSec)).toFixed(1), 9, true) +
+      pad(Math.round(avg(runs.map((r) => r.kills))), 8, true) +
+      pad(Math.round(avg(runs.map((r) => r.peakSquad))), 8, true) +
+      pad(avg(runs.map((r) => r.totalGatesClaimed)).toFixed(1), 7, true) +
+      pad(avg(runs.map((r) => r.totalGateTiers)).toFixed(1), 7, true) +
+      pad(avg(runs.map((r) => r.level)).toFixed(1), 6, true) +
+      pad(avg(runs.map((r) => r.bossKills)).toFixed(1), 8, true)
+    );
+  }
+}
+
+function printWeaponParity(weaponGroups) {
+  console.log('\n=== 2. WEAPON PARITY BENCHMARK (Balanced AI, Locked Weapon) ===');
+  const rows = Object.entries(weaponGroups).map(([id, runs]) => ({
+    id,
+    winPct: Math.round((runs.filter((r) => r.survived).length / runs.length) * 100),
+    avgWave: avg(runs.map((r) => r.waveReached)),
+    avgKills: avg(runs.map((r) => r.kills)),
+    avgTime: avg(runs.map((r) => r.durationSec)),
+    avgPeakSq: avg(runs.map((r) => r.peakSquad)),
+    avgEvos: avg(runs.map((r) => r.totalGateTiers)),
+  }));
+  const sortedKills = [...rows.map((r) => r.avgKills)].sort((a, b) => a - b);
+  const medKills = sortedKills[Math.floor(sortedKills.length / 2)] || 1;
+
+  console.log(
+    pad('Weapon', 13) +
+    pad('Win%', 7, true) +
+    pad('AvgWave', 9, true) +
+    pad('Kills', 8, true) +
+    pad('PeakSq', 8, true) +
+    pad('Evos', 7, true) +
+    pad('RelPower', 10, true) +
+    '  Status'
+  );
+  console.log('-'.repeat(76));
+  for (const r of rows) {
+    const ratio = r.avgKills / Math.max(1, medKills);
+    const status = ratio > 1.35 ? '⚠ STRONG' : ratio < 0.7 ? '⚠ WEAK' : '✓ OK';
+    console.log(
+      pad(r.id, 13) +
+      pad(`${r.winPct}%`, 7, true) +
+      pad(r.avgWave.toFixed(1), 9, true) +
+      pad(Math.round(r.avgKills), 8, true) +
+      pad(Math.round(r.avgPeakSq), 8, true) +
+      pad(r.avgEvos.toFixed(1), 7, true) +
+      pad(`${(ratio * 100).toFixed(0)}%`, 10, true) +
+      `  ${status}`
+    );
+  }
+  return rows;
+}
+
+function printWaveTelemetry(runs, policy) {
+  console.log(`\n=== 3. WAVE-BY-WAVE TELEMETRY (${policy} AI, avg of ${runs.length} runs) ===`);
+  const byWave = new Map();
+  for (const r of runs) {
+    for (const w of r.waveLog) {
+      if (!byWave.has(w.wave)) byWave.set(w.wave, []);
+      byWave.get(w.wave).push(w);
+    }
+  }
+  console.log(
+    pad('Wave', 7) +
+    pad('Clear(s)', 10, true) +
+    pad('Squad', 8, true) +
+    pad('EstDPS', 9, true) +
+    pad('Kills', 7, true) +
+    pad('Gates', 7, true) +
+    pad('Evos', 7, true) +
+    pad('Lvl', 6, true) +
+    '  Notes'
+  );
+  console.log('-'.repeat(76));
+  for (const [wave, list] of [...byWave.entries()].sort((a, b) => a[0] - b[0])) {
+    const clearSec = avg(list.map((x) => x.clearSec));
+    const sq = Math.round(avg(list.map((x) => x.squadEnd)));
+    const dps = Math.round(avg(list.map((x) => x.estDps)));
+    const kills = Math.round(avg(list.map((x) => x.kills)));
+    const gates = avg(list.map((x) => x.gatesClaimed)).toFixed(1);
+    const evos = avg(list.map((x) => x.gateEvos)).toFixed(1);
+    const lvl = avg(list.map((x) => x.level)).toFixed(1);
+    const notes = [];
+    if (wave % 5 === 0) notes.push('BOSS');
+    if (clearSec < 7) notes.push('⚠ FAST');
+    if (clearSec > 38) notes.push('⚠ SLOW');
+    console.log(
+      pad(`W${wave}`, 7) +
+      pad(clearSec.toFixed(1), 10, true) +
+      pad(sq, 8, true) +
+      pad(dps, 9, true) +
+      pad(kills, 7, true) +
+      pad(gates, 7, true) +
+      pad(evos, 7, true) +
+      pad(lvl, 6, true) +
+      (notes.length ? '  ' + notes.join(' ') : '')
+    );
+  }
+}
+
+function collectWarnings(policyGroups, weaponRows) {
+  const warnings = [];
+  if (policyGroups.afk) {
+    const afkWave = avg(policyGroups.afk.map((r) => r.waveReached));
+    if (afkWave >= 5) warnings.push(`AFK player survives to Wave ${afkWave.toFixed(1)} — early waves may be too easy.`);
+  }
+  if (policyGroups.balanced && policyGroups.greedy) {
+    const balWave = avg(policyGroups.balanced.map((r) => r.waveReached));
+    const grdWave = avg(policyGroups.greedy.map((r) => r.waveReached));
+    if (grdWave > balWave + 1.5) {
+      warnings.push(`Greedy right-lane camping (${grdWave.toFixed(1)}) beats Balanced play (${balWave.toFixed(1)}) — increase left horde breach pressure.`);
+    }
+    const balEvos = avg(policyGroups.balanced.map((r) => r.totalGateTiers)) / Math.max(1, balWave);
+    if (balEvos < 0.3) warnings.push(`Gate evolutions are rare (${balEvos.toFixed(2)}/wave) — consider lowering Gate chargeReq.`);
+    if (balEvos > 3.5) warnings.push(`Gate evolutions are very rapid (${balEvos.toFixed(2)}/wave) — consider raising Gate chargeReq.`);
+  }
+  if (weaponRows) {
+    const sorted = [...weaponRows.map((r) => r.avgKills)].sort((a, b) => a - b);
+    const med = sorted[Math.floor(sorted.length / 2)] || 1;
+    for (const r of weaponRows) {
+      const ratio = r.avgKills / med;
+      if (ratio > 1.35) warnings.push(`Weapon "${r.id}" overperforms (${Math.round(ratio * 100)}% of median kills).`);
+      if (ratio < 0.70) warnings.push(`Weapon "${r.id}" underperforms (${Math.round(ratio * 100)}% of median kills).`);
+    }
+  }
+  return warnings;
+}
+
+// ============================================================================
+// Ultra-Fast Deep-Wave Macro Simulator (Wave 1 -> 1,000+ in milliseconds!)
+// Uses exact Game, waveScale, ENEMY_TYPES, Boss, GatePair, RARITIES & Build formulas
+// ============================================================================
+function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, lockedWeapon = null } = {}) {
+  setSeed(seed);
+  const { game } = createHeadlessGame();
+  game.startRun(1);
+  if (lockedWeapon) {
+    game.weaponId = lockedWeapon;
+    game.weaponRar = 0;
+    game.weaponMk = 1;
+  }
+
+  const t0 = performance.now();
+  const milestones = new Set([1, 5, 10, 25, 50, 75, 100, 150, 200, 300, 500, 750, 1000, maxWave]);
+  const snapshots = [];
+  const anomalies = [];
+  let diedOnWave = null;
+  let totalKills = 0;
+  let totalBosses = 0;
+
+  for (let w = 1; w <= maxWave; w++) {
+    game.wave = w;
+    game.diff = waveScale(w);
+    const isBoss = w % 5 === 0;
+    const enemyCount = Math.min(1100, Math.floor((58 + 20 * w + Math.pow(w, 1.24) * 4.0) * (isBoss ? 0.72 : 1)));
+
+    // Compute exact expected wave HP, enemy damage, and coin yield using real ENEMY_TYPES weights
+    const avail = Object.entries(ENEMY_TYPES).filter(([, def]) => w >= def.minWave);
+    let waveHp = 0, waveCoins = 0, avgEnemyDmg = 0;
+    const sampleN = Math.min(enemyCount, 40);
+    for (let i = 0; i < sampleN; i++) {
+      const [, def] = weightedPick(avail, ([k]) => {
+        if (k === 'zombie') return Math.max(24, 72 - w * 0.45);
+        if (k === 'runner') return 18 + Math.min(26, w * 0.4);
+        if (k === 'tank') return 8 + Math.min(20, w * 0.35);
+        if (k === 'shooter') return 12 + Math.min(22, w * 0.35);
+        if (k === 'splitter') return 9 + Math.min(18, w * 0.25);
+        if (k === 'brute') return 4 + Math.min(14, w * 0.2);
+        if (k === 'sniper') return 6 + Math.min(16, w * 0.22);
+        return 4;
+      });
+      waveHp += def.hp * game.diff.hp;
+      waveCoins += def.coins * game.diff.coin;
+      avgEnemyDmg += def.dmg * game.diff.dmg;
+    }
+    const scaleFactor = enemyCount / sampleN;
+    waveHp *= scaleFactor;
+    waveCoins *= scaleFactor;
+    avgEnemyDmg /= sampleN;
+
+    let bossHp = 0;
+    if (isBoss) {
+      const boss = new Boss(w, Math.floor(w / 5), game);
+      bossHp = boss.maxHp;
+    }
+
+    // Real squad DPS using exact computeWeaponProfile + estimateDps
+    const realDps = Math.max(1, game.estimateDps() * 4);
+    const totalHp = waveHp + bossHp;
+    const ttk = totalHp / realDps;
+
+    // Check NaN / Infinity overflow
+    if (!Number.isFinite(realDps) || !Number.isFinite(totalHp) || !Number.isFinite(game.squad.count)) {
+      anomalies.push(`Wave ${w}: Numeric overflow (DPS=${realDps}, HP=${totalHp}, Squad=${game.squad.count})`);
+      diedOnWave = w;
+      break;
+    }
+
+    // Estimate squad attrition when TTK exceeds safe clear window (~26s regular, ~48s boss)
+    const safeWindow = isBoss ? 48 : 26;
+    if (ttk > safeWindow) {
+      const excessSec = ttk - safeWindow;
+      const incomingDmg = excessSec * avgEnemyDmg * (isBoss ? 2.4 : 1.6);
+      const armorMult = Math.pow(0.86, game.stats.armor);
+      const lostSoldiers = Math.ceil((incomingDmg * armorMult) / 30);
+      game.squad.lose(lostSoldiers);
+      if (game.squad.count <= 0) {
+        diedOnWave = w;
+        snapshots.push({
+          wave: w, ttk: +ttk.toFixed(1), squad: 0, dps: realDps,
+          waveHp: totalHp, weapon: game.weaponId, rar: RARITIES[game.weaponRar].name,
+          mk: game.weaponMk, level: game.level, note: 'DIED',
+        });
+        break;
+      }
+    }
+
+    totalKills += enemyCount;
+    if (isBoss) {
+      totalBosses++;
+      game.pendingBossReward = true;
+      const soldierBonus = Math.max(8, Math.round((8 + Math.floor(w / 5) * 4) * game.stats.recruitMult));
+      game.squad.add(soldierBonus);
+      waveCoins += 30 * game.diff.coin;
+    }
+
+    // Right-side gates: generate real GatePairs (3 regular, 4 boss) & apply build-smart choices
+    const minRar = game.pendingBossReward ? Math.min(4, 2 + Math.floor(w / 25)) : 0;
+    game.pendingBossReward = false;
+    const numGates = isBoss ? 4 : 3;
+    const weaponIdx = (w - 1) % numGates;
+    const usedIds = [];
+    for (let gi = 0; gi < numGates; gi++) {
+      const gp = new GatePair(w, game, minRar, -200, usedIds, gi === weaponIdx);
+      usedIds.push(gp.slot.def.id);
+      if (policy === 'afk' || policy === 'no_gates') continue;
+      if (policy === 'random' && Math.random() < 0.5) continue;
+      if (policy !== 'all_gates' && policy !== 'random' && !isGateBeneficial(gp, game, lockedWeapon)) continue;
+
+      if (gp.slot.weapon) {
+        // Pump ~1.5s of fire into claimed gate
+        gp.slot.pump(realDps * 1.5, game);
+        gp.slot.apply(game);
+      } else {
+        const syn = getStatSynergy(game.weaponId, gp.slot.def.id);
+        gp.slot.pump(realDps * (syn === 'best' ? 2.2 : 1.1), game);
+        gp.slot.apply(game);
+      }
+    }
+
+    // Coins, Recruits & XP / Level-Up Drafts
+    const gainedCoins = waveCoins * game.stats.coinMult;
+    game.coins += gainedCoins;
+    game.xp += gainedCoins * 0.42 * game.stats.xpMult;
+    let recruitsThisWave = 0;
+    while (policy !== 'afk' && game.coins >= game.getRecruitCost() && recruitsThisWave < 5) {
+      game.recruit();
+      recruitsThisWave++;
+    }
+    while (game.xp >= game.xpNext) {
+      game.xp -= game.xpNext;
+      game.level++;
+      game.xpNext = Math.floor(55 * Math.pow(game.level, 1.55));
+      game.squad.add(1);
+      game.pendingDrafts++;
+      game.openDraft();
+      if (game.state === 'draft' && game.draftChoices.length > 0) {
+        game.pickDraft(chooseBestDraft(game.draftChoices, policy, game.weaponId));
+      }
+    }
+
+    if (milestones.has(w)) {
+      snapshots.push({
+        wave: w,
+        ttk: +ttk.toFixed(1),
+        squad: game.squad.count,
+        dps: realDps,
+        waveHp: totalHp,
+        weapon: game.weaponId,
+        rar: RARITIES[game.weaponRar].name,
+        mk: game.weaponMk,
+        level: game.level,
+        note: isBoss ? (w % 25 === 0 ? 'MEGA-BOSS' : 'BOSS') : '',
+      });
+    }
+  }
+
+  const simMs = +(performance.now() - t0).toFixed(1);
+  restoreRandom();
+  return {
+    policy, lockedWeapon, seed, maxWave,
+    waveReached: diedOnWave || maxWave,
+    survived: diedOnWave === null,
+    diedOnWave, totalKills, totalBosses, simMs,
+    snapshots, anomalies,
+  };
+}
+
+function printDeepReport(res) {
+  console.log(`\n=== DEEP MACRO SIM: Wave 1..${res.maxWave} (${res.policy} AI${res.lockedWeapon ? `, ${res.lockedWeapon}` : ''}, ran in ${res.simMs}ms) ===`);
+  console.log(
+    pad('Wave', 7) +
+    pad('TTK(s)', 9, true) +
+    pad('Squad', 10, true) +
+    pad('EstDPS', 11, true) +
+    pad('WaveHP', 11, true) +
+    pad('Weapon', 12, true) +
+    pad('Rarity', 13, true) +
+    pad('MK', 6, true) +
+    pad('Lvl', 6, true) +
+    '  Note'
+  );
+  console.log('-'.repeat(94));
+  for (const s of res.snapshots) {
+    console.log(
+      pad(`W${s.wave}`, 7) +
+      pad(s.ttk > 999 ? '>999' : s.ttk.toFixed(1), 9, true) +
+      pad(fmtNum(s.squad), 10, true) +
+      pad(fmtNum(s.dps), 11, true) +
+      pad(fmtNum(s.waveHp), 11, true) +
+      pad(s.weapon, 12, true) +
+      pad(s.rar, 13, true) +
+      pad(s.mk, 6, true) +
+      pad(s.level, 6, true) +
+      (s.note ? `  ${s.note}` : '')
+    );
+  }
+  if (res.anomalies.length > 0) {
+    console.log('\n⚠ ANOMALIES:');
+    for (const a of res.anomalies) console.log(`  - ${a}`);
+  } else {
+    console.log(`\n✓ Zero NaN/Infinity overflows across ${res.waveReached} waves (${res.survived ? 'SURVIVED' : `died W${res.diedOnWave}`}, ${fmtNum(res.totalKills)} kills, ${res.totalBosses} bosses).`);
+  }
+}
+
+// ============================================================================
+// Main Entry Point
+// ============================================================================
+const opts = parseArgs(process.argv.slice(2));
+const output = { opts, policies: {}, weapons: {}, deep: null, warnings: [] };
+
+if (opts.mode === 'deep') {
+  const res = simulateDeepMacro({
+    policy: opts.policy,
+    seed: opts.seed,
+    maxWave: opts.maxWave,
+  });
+  output.deep = res;
+  if (opts.json) {
+    console.log(JSON.stringify(output, null, 2));
+  } else {
+    printDeepReport(res);
+  }
+  process.exit(0);
+}
+
+if (opts.mode === 'full' || opts.mode === 'policies') {
+  for (const policy of ['afk', 'no_gates', 'random', 'all_gates', 'casual', 'balanced', 'greedy']) {
+    output.policies[policy] = [];
+    for (let i = 0; i < opts.runs; i++) {
+      output.policies[policy].push(simulateRun({
+        policy,
+        seed: opts.seed + i * 97,
+        maxWave: opts.maxWave,
+        maxSeconds: opts.maxSeconds,
+        fast: opts.fast,
+      }));
+    }
+  }
+}
+
+let weaponRows = null;
+if (opts.mode === 'full' || opts.mode === 'weapons') {
+  for (const w of WEAPONS) {
+    output.weapons[w.id] = [];
+    for (let i = 0; i < opts.runs; i++) {
+      output.weapons[w.id].push(simulateRun({
+        policy: 'balanced',
+        lockedWeapon: w.id,
+        seed: opts.seed + i * 97,
+        maxWave: opts.maxWave,
+        maxSeconds: opts.maxSeconds,
+        fast: opts.fast,
+      }));
+    }
+  }
+}
+
+if (opts.mode === 'waves') {
+  output.policies[opts.policy] = [];
+  for (let i = 0; i < opts.runs; i++) {
+    output.policies[opts.policy].push(simulateRun({
+      policy: opts.policy,
+      seed: opts.seed + i * 97,
+      maxWave: opts.maxWave,
+      maxSeconds: opts.maxSeconds,
+      fast: opts.fast,
+    }));
+  }
+}
+
+if (opts.json) {
+  console.log(JSON.stringify(output, null, 2));
+} else {
+  if (Object.keys(output.policies).length > 1) {
+    printPolicySummary({ maxWave: opts.maxWave, groups: output.policies });
+  }
+  if (Object.keys(output.weapons).length > 0) {
+    weaponRows = printWeaponParity(output.weapons);
+  }
+  const telRuns = output.policies[opts.policy] || output.policies.balanced;
+  if (telRuns && telRuns.length > 0) {
+    printWaveTelemetry(telRuns, opts.policy);
+  }
+  const warnings = collectWarnings(output.policies, weaponRows);
+  console.log('\n=== 4. BALANCE DIAGNOSTICS ===');
+  if (warnings.length === 0) {
+    console.log('✓ No major balance red flags detected.');
+  } else {
+    for (const w of warnings) console.log(`  ⚠ ${w}`);
+  }
+  console.log('');
+}

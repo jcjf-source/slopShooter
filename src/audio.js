@@ -1,0 +1,514 @@
+// Studio-grade procedural Web Audio Synthesizer + optional .mp3/.wav sample loader
+// Features: Master compressor + warm EQ, slapback space bus, zero-click envelopes,
+// pitch-varied layered weapon SFX, and a 4-bar driving D-minor action soundtrack.
+
+const PENTATONIC = [
+  293.66, 329.63, 392.0, 440.0, 523.25,
+  587.33, 659.25, 783.99, 880.0, 1046.5,
+];
+
+// 4-bar D-minor progression: Dm -> Bb -> C -> A
+const CHORD_ROOTS = [73.42, 58.27, 65.41, 55.0];
+const CHORD_ARPS = [
+  [293.66, 349.23, 440.0, 587.33], // Dm
+  [233.08, 293.66, 349.23, 466.16], // Bb
+  [261.63, 329.63, 392.0, 523.25], // C
+  [220.0, 277.18, 329.63, 440.0],  // A
+];
+
+const jitter = (v, pct = 0.06) => v * (1 + (Math.random() * 2 - 1) * pct);
+
+export class AudioFX {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.sfxBus = null;
+    this.musicBus = null;
+    this.delayIn = null;
+    this.muted = false;
+    this.musicOn = true;
+    this.last = new Map();
+    this.noiseBuf = null;
+    this.samples = new Map();
+    this.beatTimer = 0;
+    this.beatStep = 0;
+  }
+
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      this.ctx = ctx;
+
+      // Master dynamics compressor prevents harsh clipping when hordes/explosions overlap
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14;
+      comp.knee.value = 18;
+      comp.ratio.value = 6;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.14;
+
+      // Gentle warm high-shelf rolloff so nothing sounds piercing
+      const eq = ctx.createBiquadFilter();
+      eq.type = 'highshelf';
+      eq.frequency.value = 5500;
+      eq.gain.value = -4;
+
+      this.master = ctx.createGain();
+      this.master.gain.value = this.muted ? 0 : 0.52;
+
+      this.sfxBus = ctx.createGain();
+      this.sfxBus.gain.value = 0.82;
+
+      this.musicBus = ctx.createGain();
+      this.musicBus.gain.value = 0.44;
+
+      // Subtle filtered slapback delay for musical space on chimes, railguns & arps
+      const delay = ctx.createDelay(0.4);
+      delay.delayTime.value = 0.13;
+      const fb = ctx.createGain();
+      fb.gain.value = 0.24;
+      const dFilt = ctx.createBiquadFilter();
+      dFilt.type = 'lowpass';
+      dFilt.frequency.value = 1800;
+      const wet = ctx.createGain();
+      wet.gain.value = 0.22;
+
+      this.delayIn = ctx.createGain();
+      this.delayIn.gain.value = 1.0;
+      this.delayIn.connect(delay);
+      delay.connect(dFilt);
+      dFilt.connect(fb);
+      fb.connect(delay);
+      dFilt.connect(wet);
+      wet.connect(eq);
+
+      this.sfxBus.connect(eq);
+      this.musicBus.connect(eq);
+      eq.connect(comp);
+      comp.connect(this.master);
+      this.master.connect(ctx.destination);
+
+      this._buildNoise();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
+  // Optional hybrid sample hook: drop .mp3/.wav files in assets/audio/ and call loadSample('rifle', './assets/audio/rifle.wav')
+  async loadSample(key, url) {
+    if (!this.ctx) this.unlock();
+    if (!this.ctx) return;
+    const res = await fetch(url);
+    const arr = await res.arrayBuffer();
+    const buf = await this.ctx.decodeAudioData(arr);
+    this.samples.set(key, buf);
+  }
+
+  _playSample(key, vol = 0.5, rateJitter = 0.06) {
+    const buf = this.samples.get(key);
+    if (!buf || !this.ctx) return false;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = jitter(1, rateJitter);
+    const g = this.ctx.createGain();
+    g.gain.value = vol;
+    src.connect(g);
+    g.connect(this.sfxBus);
+    src.start();
+    return true;
+  }
+
+  _buildNoise() {
+    const len = this.ctx.sampleRate * 1.0;
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    // Slightly warm pink-ish noise (smoother than harsh white noise)
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.99 * b0 + w * 0.055;
+      b1 = 0.96 * b1 + w * 0.095;
+      b2 = 0.85 * b2 + w * 0.18;
+      data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + w * 0.35)));
+    }
+    this.noiseBuf = buf;
+  }
+
+  setMute(m) {
+    this.muted = m;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(m ? 0 : 0.52, this.ctx.currentTime, 0.025);
+    }
+  }
+
+  _can(key, cdMs) {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return false;
+    const now = performance.now();
+    const prev = this.last.get(key) || 0;
+    if (now - prev < cdMs) return false;
+    this.last.set(key, now);
+    return true;
+  }
+
+  // Zero-click filtered oscillator voice
+  _tone({
+    type = 'triangle',
+    f0 = 220,
+    f1 = f0,
+    dur = 0.1,
+    vol = 0.12,
+    atk = 0.004,
+    delay = 0,
+    lp = 0,
+    lpEnd = 0,
+    q = 1,
+    bus = 'sfx',
+    sendDelay = 0,
+  }) {
+    const ctx = this.ctx;
+    const t = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, f0), t);
+    if (f1 !== f0) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    }
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + Math.min(atk, dur * 0.35));
+    g.gain.exponentialRampToValueAtTime(0.0004, t + dur);
+
+    let node = osc;
+    if (lp > 0) {
+      const flt = ctx.createBiquadFilter();
+      flt.type = 'lowpass';
+      flt.Q.value = q;
+      flt.frequency.setValueAtTime(lp, t);
+      if (lpEnd > 0 && lpEnd !== lp) {
+        flt.frequency.exponentialRampToValueAtTime(Math.max(40, lpEnd), t + dur);
+      }
+      node.connect(flt);
+      node = flt;
+    }
+
+    node.connect(g);
+    g.connect(bus === 'music' ? this.musicBus : this.sfxBus);
+    if (sendDelay > 0 && this.delayIn) {
+      const send = ctx.createGain();
+      send.gain.value = sendDelay;
+      g.connect(send);
+      send.connect(this.delayIn);
+    }
+
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  // Zero-click swept filtered noise burst
+  _noise({
+    dur = 0.08,
+    vol = 0.12,
+    atk = 0.002,
+    freq = 1600,
+    freqEnd = freq,
+    type = 'bandpass',
+    q = 1.0,
+    delay = 0,
+    bus = 'sfx',
+  }) {
+    if (!this.noiseBuf) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    // Random start offset in noise buffer so consecutive bursts never phase-lock
+    const offset = Math.random() * Math.max(0.01, this.noiseBuf.duration - dur - 0.05);
+
+    const flt = ctx.createBiquadFilter();
+    flt.type = type;
+    flt.Q.value = q;
+    flt.frequency.setValueAtTime(Math.max(40, freq), t);
+    if (freqEnd !== freq) {
+      flt.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t + dur);
+    }
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + Math.min(atk, dur * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(bus === 'music' ? this.musicBus : this.sfxBus);
+
+    src.start(t, offset, dur + 0.02);
+  }
+
+  // ==========================================================================
+  // Distinct, Punchy Weapon SFX
+  // ==========================================================================
+  shoot(weaponId) {
+    const cd = weaponId === 'machinegun' ? 48 : weaponId === 'laser' ? 95 : 65;
+    if (!this._can('shoot_' + weaponId, cd)) return;
+    if (this._playSample('shoot_' + weaponId, 0.42)) return;
+
+    switch (weaponId) {
+      case 'rifle':
+        // Crisp tactical plasma carbine: punchy low-mid thump + clean filtered snap
+        this._tone({ type: 'triangle', f0: jitter(250, 0.07), f1: 72, dur: 0.065, vol: 0.13, lp: 1800 });
+        this._noise({ dur: 0.032, vol: 0.08, freq: jitter(2400, 0.1), freqEnd: 900, type: 'bandpass', q: 1.4 });
+        break;
+
+      case 'machinegun':
+        // Tight mechanical rotary bark (filtered, punchy, non-fatiguing)
+        this._tone({ type: 'sawtooth', f0: jitter(185, 0.09), f1: 68, dur: 0.045, vol: 0.095, lp: 1150, lpEnd: 360 });
+        this._noise({ dur: 0.022, vol: 0.075, freq: jitter(2900, 0.12), type: 'bandpass', q: 1.8 });
+        break;
+
+      case 'shotgun':
+        // Heavy chest-thumping blast + wide resonant crackle + subtle pump click
+        this._tone({ type: 'sine', f0: jitter(135, 0.06), f1: 36, dur: 0.16, vol: 0.24 });
+        this._noise({ dur: 0.14, vol: 0.22, freq: jitter(1750, 0.08), freqEnd: 360, type: 'lowpass', q: 1.2 });
+        this._noise({ dur: 0.025, vol: 0.06, freq: 2400, type: 'bandpass', delay: 0.095 });
+        break;
+
+      case 'sniper':
+        // Deep heavy sci-fi rail-laser discharge: sub-bass cannon drop + resonant lowpass laser sweep
+        this._tone({ type: 'sine', f0: jitter(112, 0.04), f1: 34, dur: 0.28, vol: 0.28, atk: 0.004 });
+        this._tone({ type: 'sawtooth', f0: jitter(460, 0.05), f1: 88, dur: 0.24, vol: 0.16, atk: 0.004, lp: 1650, lpEnd: 240, q: 3.2, sendDelay: 0.45 });
+        this._tone({ type: 'triangle', f0: jitter(310, 0.04), f1: 128, dur: 0.22, vol: 0.11, atk: 0.008, lp: 1200, sendDelay: 0.5 });
+        this._noise({ dur: 0.095, vol: 0.10, freq: 1400, freqEnd: 260, type: 'lowpass', q: 1.4 });
+        break;
+
+      case 'rocket':
+        // Pneumatic tube thoomp + airy filtered whoosh
+        this._tone({ type: 'triangle', f0: jitter(170, 0.06), f1: 52, dur: 0.16, vol: 0.20, lp: 900 });
+        this._noise({ dur: 0.22, vol: 0.16, atk: 0.02, freq: 620, freqEnd: 1450, type: 'bandpass', q: 1.3 });
+        break;
+
+      case 'laser':
+        // Smooth velvet dual-harmonic beam hum (filtered triangle, zero harsh beep)
+        this._tone({ type: 'triangle', f0: jitter(440, 0.04), f1: 480, dur: 0.11, vol: 0.085, atk: 0.012, lp: 1500, sendDelay: 0.25 });
+        this._tone({ type: 'sine', f0: jitter(660, 0.04), f1: 720, dur: 0.10, vol: 0.05, atk: 0.012 });
+        break;
+    }
+  }
+
+  // ==========================================================================
+  // Impacts, Kills, Rewards & Alerts
+  // ==========================================================================
+  hit(critLevel = 0, tag = 'normal') {
+    if (tag === 'armor_res') {
+      if (!this._can('armorRes', 58)) return;
+      // Metallic ricochet clang when light weapons hit Heavy Armor
+      this._tone({ type: 'triangle', f0: jitter(1920, 0.08), f1: 1480, dur: 0.048, vol: 0.07, lp: 4200 });
+      this._tone({ type: 'sine', f0: jitter(3100, 0.06), f1: 2450, dur: 0.038, vol: 0.045 });
+      return;
+    }
+    if (tag === 'meatshot') {
+      if (!this._can('meatshot', 65)) return;
+      // Punchy close-range shotgun bass thump + mid crunch
+      this._tone({ type: 'sine', f0: jitter(102, 0.08), f1: 36, dur: 0.095, vol: 0.14 });
+      this._noise({ dur: 0.06, vol: 0.09, freq: 1100, freqEnd: 380, type: 'bandpass', q: 1.4 });
+      return;
+    }
+    if (tag === 'armor_pierce') {
+      if (!this._can('armorPierce', 60)) return;
+      // Crunchy armor-crack confirming AP penetration
+      this._tone({ type: 'sawtooth', f0: jitter(330, 0.08), f1: 88, dur: 0.075, vol: 0.095, lp: 1800 });
+      this._noise({ dur: 0.055, vol: 0.08, freq: 1450, freqEnd: 460, type: 'bandpass', q: 1.8 });
+    } else if (tag === 'shield_melt') {
+      if (!this._can('shieldMelt', 58)) return;
+      // Plasma shield overload shimmer
+      this._tone({ type: 'triangle', f0: jitter(1120, 0.06), f1: 580, dur: 0.068, vol: 0.075, lp: 2800, sendDelay: 0.22 });
+    }
+    if (critLevel >= 2) {
+      if (!this._can('hypercrit', 65)) return;
+      this._tone({ type: 'triangle', f0: jitter(880, 0.05), f1: 1320, dur: 0.10, vol: 0.11, lp: 3200, sendDelay: 0.3 });
+      this._tone({ type: 'sine', f0: 1320, f1: 1760, dur: 0.12, vol: 0.08, delay: 0.025 });
+    } else if (critLevel === 1) {
+      if (!this._can('crit', 55)) return;
+      this._tone({ type: 'triangle', f0: jitter(660, 0.07), f1: 880, dur: 0.065, vol: 0.085, lp: 2400 });
+    } else if (tag === 'normal' || tag === 'swarm_shred' || tag === 'shield_res') {
+      if (!this._can('hit', 52)) return;
+      // Soft impact thud
+      this._tone({ type: 'sine', f0: jitter(175, 0.12), f1: 78, dur: 0.032, vol: 0.048 });
+    }
+  }
+
+  ricochet() {
+    if (!this._can('ricochet', 65)) return;
+    this._tone({ type: 'sine', f0: jitter(1760, 0.1), f1: 2640, dur: 0.055, vol: 0.06, sendDelay: 0.22 });
+  }
+
+  clusterPop() {
+    if (!this._can('clusterPop', 35)) return;
+    this._tone({ type: 'sine', f0: jitter(145, 0.12), f1: 38, dur: 0.13, vol: 0.12 });
+    this._noise({ dur: 0.11, vol: 0.10, freq: 1100, freqEnd: 240, type: 'lowpass', q: 0.9 });
+  }
+
+  kill(combo = 1) {
+    if (!this._can('kill', 55)) return;
+    // Soft muted pentatonic pluck (subtle & musical even during huge horde clears)
+    const note = PENTATONIC[Math.min(PENTATONIC.length - 1, Math.floor(combo / 4))];
+    this._tone({ type: 'triangle', f0: note, f1: note * 1.01, dur: 0.085, vol: 0.065, lp: 1500, sendDelay: 0.22 });
+  }
+
+  coin() {
+    if (!this._can('coin', 65)) return;
+    this._tone({ type: 'sine', f0: jitter(1174.66, 0.04), f1: 1567.98, dur: 0.07, vol: 0.05, sendDelay: 0.18 });
+  }
+
+  gateTick(tier = 1) {
+    if (!this._can('gateTick', 60)) return;
+    const note = PENTATONIC[Math.min(PENTATONIC.length - 1, tier)];
+    this._tone({ type: 'triangle', f0: note, f1: note * 1.12, dur: 0.09, vol: 0.11, lp: 2400, sendDelay: 0.35 });
+  }
+
+  gateClaim() {
+    if (!this._can('gateClaim', 120)) return;
+    const notes = [440, 587.33, 880];
+    notes.forEach((f, idx) => {
+      this._tone({ type: 'triangle', f0: f, f1: f * 1.005, dur: 0.24, vol: 0.13, delay: idx * 0.05, lp: 2600, sendDelay: 0.45 });
+    });
+  }
+
+  explode(big = false) {
+    if (!this._can(big ? 'explodeBig' : 'explode', big ? 100 : 65)) return;
+    this._tone({ type: 'sine', f0: big ? 98 : 118, f1: 24, dur: big ? 0.46 : 0.24, vol: big ? 0.32 : 0.18 });
+    this._noise({
+      dur: big ? 0.48 : 0.24,
+      vol: big ? 0.28 : 0.16,
+      freq: big ? 820 : 1150,
+      freqEnd: 140,
+      type: 'lowpass',
+      q: 0.9,
+    });
+  }
+
+  dash() {
+    if (!this._can('dash', 110)) return;
+    this._noise({ dur: 0.16, vol: 0.16, atk: 0.015, freq: 900, freqEnd: 2600, type: 'bandpass', q: 1.5 });
+    this._tone({ type: 'sine', f0: 460, f1: 160, dur: 0.14, vol: 0.14 });
+  }
+
+  overdrive() {
+    if (!this._can('overdrive', 300)) return;
+    this._tone({ type: 'sawtooth', f0: 73.42, f1: 293.66, dur: 0.42, vol: 0.18, lp: 1400, lpEnd: 3200, sendDelay: 0.4 });
+    [293.66, 440, 587.33, 880].forEach((f, i) => {
+      this._tone({ type: 'triangle', f0: f, dur: 0.32, vol: 0.11, delay: i * 0.045, lp: 2800, sendDelay: 0.45 });
+    });
+  }
+
+  levelUp() {
+    if (!this._can('lvl', 180)) return;
+    [293.66, 440, 587.33, 659.25, 880].forEach((f, idx) => {
+      this._tone({ type: 'triangle', f0: f, dur: 0.28, vol: 0.13, delay: idx * 0.055, lp: 2800, sendDelay: 0.5 });
+    });
+  }
+
+  bossWarn() {
+    if (!this._can('bossWarn', 500)) return;
+    // Deep cinematic brass horn swell (filtered sawtooth, not raw buzz)
+    for (let i = 0; i < 2; i++) {
+      this._tone({ type: 'sawtooth', f0: 110, f1: 108, dur: 0.42, vol: 0.18, atk: 0.04, delay: i * 0.48, lp: 650, lpEnd: 320, sendDelay: 0.45 });
+      this._tone({ type: 'sawtooth', f0: 146.83, f1: 138.59, dur: 0.42, vol: 0.12, atk: 0.04, delay: i * 0.48, lp: 720, lpEnd: 340, sendDelay: 0.45 });
+    }
+  }
+
+  bossPhase() {
+    if (!this._can('bossPhase', 300)) return;
+    this._tone({ type: 'sawtooth', f0: 146.83, f1: 55, dur: 0.48, vol: 0.22, lp: 900, lpEnd: 220 });
+    this._noise({ dur: 0.42, vol: 0.22, freq: 950, freqEnd: 160, type: 'lowpass' });
+  }
+
+  hurt() {
+    if (!this._can('hurt', 110)) return;
+    this._tone({ type: 'triangle', f0: 140, f1: 52, dur: 0.12, vol: 0.16, lp: 650 });
+    this._noise({ dur: 0.07, vol: 0.10, freq: 700, freqEnd: 200, type: 'lowpass' });
+  }
+
+  merge() {
+    if (!this._can('merge', 200)) return;
+    this._tone({ type: 'triangle', f0: 392, f1: 587.33, dur: 0.18, vol: 0.13, lp: 2400, sendDelay: 0.4 });
+    this._tone({ type: 'sine', f0: 587.33, f1: 880, dur: 0.22, vol: 0.11, delay: 0.07, sendDelay: 0.4 });
+  }
+
+  // ==========================================================================
+  // Driving 4-Bar D-Minor Electronic Action Music Loop
+  // ==========================================================================
+  updateMusic(dt, playing, overdrive, hasBoss) {
+    if (!this.musicOn || this.muted || !playing || !this.ctx || this.ctx.state !== 'running') return;
+    // 16th-note grid: ~122 BPM normal, ~132 BPM boss, ~144 BPM overdrive
+    const stepDur = overdrive ? 0.104 : hasBoss ? 0.113 : 0.123;
+    this.beatTimer += dt;
+    if (this.beatTimer < stepDur) return;
+    this.beatTimer -= stepDur;
+
+    const totalStep = this.beatStep++ % 64;
+    const bar = (totalStep >> 4) & 3;  // 0..3
+    const step = totalStep & 15;       // 0..15 (16th notes in bar)
+    const root = CHORD_ROOTS[bar];
+    const arp = CHORD_ARPS[bar];
+
+    // 1. Punchy 4-on-the-floor Kick (beats 0, 4, 8, 12 + syncopated 14 on Boss/Overdrive)
+    if (step % 4 === 0 || ((hasBoss || overdrive) && step === 14)) {
+      this._tone({ type: 'sine', f0: 132, f1: 42, dur: 0.11, vol: 0.22, atk: 0.002, bus: 'music' });
+      this._noise({ dur: 0.012, vol: 0.04, freq: 1800, type: 'bandpass', bus: 'music' });
+    }
+
+    // 2. Crisp Snare on beats 2 & 4 (steps 4, 12)
+    if (step === 4 || step === 12) {
+      this._tone({ type: 'triangle', f0: 195, f1: 110, dur: 0.08, vol: 0.11, bus: 'music' });
+      this._noise({ dur: 0.10, vol: 0.12, freq: 2100, freqEnd: 1200, type: 'highpass', bus: 'music' });
+    }
+
+    // 3. Soft Shuffling Hi-Hats (off-beat 8ths, or 16ths in intense combat)
+    if (step % 2 === 1 || ((hasBoss || overdrive) && step % 2 === 0)) {
+      const open = step === 14;
+      this._noise({
+        dur: open ? 0.075 : 0.022,
+        vol: step % 4 === 2 ? 0.055 : 0.032,
+        freq: 7200,
+        type: 'highpass',
+        bus: 'music',
+      });
+    }
+
+    // 4. Warm Filter-Swept Plucky Synth Bass (driving octave groove)
+    if (step % 2 === 0 || (overdrive && step % 4 === 3)) {
+      const oct = (step % 4 === 2) ? 2.0 : 1.0;
+      this._tone({
+        type: 'sawtooth',
+        f0: root * oct,
+        dur: stepDur * 1.4,
+        vol: step % 4 === 0 ? 0.11 : 0.075,
+        atk: 0.005,
+        lp: overdrive ? 1050 : hasBoss ? 860 : 680,
+        lpEnd: 170,
+        q: 2.2,
+        bus: 'music',
+      });
+    }
+
+    // 5. Melodic Pluck Arpeggio (gentle normally, brighter during Boss / Overdrive)
+    if (step % 2 === 0 && (overdrive || hasBoss || step % 4 === 0)) {
+      const note = arp[(step >> 1) % arp.length] * (overdrive ? 2 : 1);
+      this._tone({
+        type: 'triangle',
+        f0: note,
+        dur: stepDur * 1.6,
+        vol: overdrive ? 0.06 : hasBoss ? 0.048 : 0.032,
+        atk: 0.008,
+        lp: overdrive ? 2400 : 1650,
+        lpEnd: 480,
+        bus: 'music',
+        sendDelay: 0.35,
+      });
+    }
+  }
+}
