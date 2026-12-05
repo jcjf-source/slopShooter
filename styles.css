@@ -1,6 +1,7 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body {
   width: 100%; height: 100%; overflow: hidden;
+  overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
   background: #03040a;
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   color: #e8f1ff;
@@ -236,7 +237,9 @@ canvas {
 
 #actionBar {
   position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
-  display: flex; flex-wrap: nowrap; gap: 10px; z-index: 7; max-width: 96vw;
+  display: flex; flex-wrap: nowrap; gap: 10px; z-index: 7;
+  /* max-content stops the left:50% box shrink-wrapping to half the screen (one button per row) */
+  width: max-content; max-width: 96vw;
 }
 .actBtn {
   min-width: 132px; padding: 11px 16px 9px; border-radius: 13px;
@@ -510,3 +513,52 @@ canvas {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
 }
 .saveRow { display: flex; gap: 8px; margin-bottom: 14px; }
+
+/* ---------- PHONES (portrait + landscape) ---------- */
+@media (max-width: 600px), (max-height: 500px) {
+  #hud {
+    top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left));
+    width: 196px; padding: 6px 8px 7px; gap: 5px;
+    border-width: 2px; border-top-width: 4px; border-radius: 12px;
+    box-shadow: 0 3px 0 #0b111d;
+  }
+  .hudLbl { font-size: 8.5px; letter-spacing: 0.8px; }
+  .hudHeader { padding-bottom: 5px; gap: 6px; }
+  .hudWaveVal { font-size: 18px; }
+  .hudSquadBlock { min-width: 0; padding: 2px 7px; border-left-width: 3px; border-radius: 7px; }
+  .hudSquadVal { font-size: 15px; }
+  .hudWeapon { padding: 4px 8px 4px; border-width: 2px; border-left-width: 4px; border-radius: 8px; }
+  .hudWeaponTop { margin-bottom: 1px; }
+  .rarPill { font-size: 8px; padding: 1px 5px; }
+  .hudWeaponName { font-size: 13px; }
+  .hudWeaponMods, #buildStats { display: none !important; }
+  .hudMetrics { gap: 4px; }
+  .hudMetric { padding: 3px 4px; border-radius: 7px; border-width: 1.5px; }
+  .hudMetricVal { font-size: 12px; margin-top: 1px; }
+  .hudXpRow { padding: 4px 7px; border-radius: 7px; border-width: 1.5px; }
+  .hudXpTop { margin-bottom: 3px; }
+  .hudLvVal { font-size: 12px; }
+  .xp { height: 7px; }
+
+  #topBtns { top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); gap: 5px; }
+  #topBtns button { width: 36px; height: 36px; font-size: 15px; border-radius: 9px; border-width: 2px; }
+  #combo { top: calc(52px + env(safe-area-inset-top)); right: 10px; font-size: 22px; }
+
+  #actionBar {
+    left: calc(6px + env(safe-area-inset-left)); right: calc(6px + env(safe-area-inset-right));
+    bottom: calc(6px + env(safe-area-inset-bottom));
+    transform: none; width: auto; max-width: none;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+  }
+  .actBtn {
+    min-width: 0; padding: 5px 3px 4px; border-radius: 9px; border-width: 2px;
+    font-size: 10.5px; letter-spacing: 0.3px; box-shadow: 0 3px 0 #0b111d;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .actBtn small { font-size: 8.5px; padding: 1px 3px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actBtn:hover:not(:disabled) { transform: none; }
+}
+/* Landscape phones: one row of six buttons, kept clear of the HUD column */
+@media (max-height: 500px) and (orientation: landscape) {
+  #actionBar { left: calc(212px + env(safe-area-inset-left)); grid-template-columns: repeat(6, 1fr); }
+}
