@@ -1,0 +1,535 @@
+import { fmtNum, toRoman } from './utils.js';
+
+// 9 Rarity Tiers (Common -> Singularity)
+export const RARITIES = [
+  { id: 'common', name: 'Common', color: '#eef3fa', rgb: [0.93, 0.95, 0.98], mult: 1.0, width: 1.0, len: 1.0, glow: 0.9 },
+  { id: 'uncommon', name: 'Uncommon', color: '#34e070', rgb: [0.20, 0.88, 0.44], mult: 1.25, width: 1.08, len: 1.06, glow: 1.05 },
+  { id: 'rare', name: 'Rare', color: '#2ca4ff', rgb: [0.17, 0.64, 1.0], mult: 1.55, width: 1.18, len: 1.14, glow: 1.2 },
+  { id: 'epic', name: 'Epic', color: '#b44dff', rgb: [0.71, 0.30, 1.0], mult: 2.0, width: 1.32, len: 1.24, glow: 1.4 },
+  { id: 'legendary', name: 'Legendary', color: '#ffd23f', rgb: [1.0, 0.82, 0.25], mult: 2.7, width: 1.48, len: 1.36, glow: 1.65 },
+  { id: 'mythic', name: 'Mythic', color: '#ff3b7a', rgb: [1.0, 0.23, 0.48], mult: 3.7, width: 1.64, len: 1.48, glow: 1.9 },
+  { id: 'fabled', name: 'Fabled', color: '#ff2424', rgb: [1.0, 0.14, 0.14], aura: [1.0, 0.34, 0.16], glowEffect: true, mult: 5.2, width: 1.82, len: 1.62, glow: 2.2 },
+  { id: 'cosmic', name: 'Cosmic', color: '#a23bff', rgb: [0.64, 0.23, 1.0], aura: [0.85, 0.48, 1.0], glowEffect: true, mult: 7.4, width: 2.0, len: 1.76, glow: 2.5 },
+  { id: 'singularity', name: 'Singularity', color: '#dce6f2', rgb: [0.08, 0.09, 0.12], aura: [0.88, 0.94, 1.0], glowEffect: true, darkCore: true, mult: 11.0, width: 2.22, len: 1.92, glow: 2.9 },
+];
+
+export function rollRarity(wave, minIdx = 0, bonusLuck = 0) {
+  const w = Math.max(0, wave - 1);
+  const weights = [
+    Math.max(6, 92 - w * 1.6),                                            // 0: Common (white)
+    42 + Math.min(28, w * 0.6),                                           // 1: Uncommon (green)
+    w >= 1 ? 20 + Math.min(36, w * 0.8) : 0,                              // 2: Rare (blue)
+    w >= 2 ? 10 + Math.min(32, w * 0.55) : 0,                             // 3: Epic (purple)
+    w >= 4 ? 4 + Math.min(26, w * 0.35 + bonusLuck) : 0,                  // 4: Legendary (gold)
+    w >= 9 ? 1.8 + Math.min(20, (w - 9) * 0.24 + bonusLuck * 0.6) : 0,    // 5: Mythic (crimson-pink)
+    w >= 18 ? 1.0 + Math.min(16, (w - 18) * 0.18 + bonusLuck * 0.45) : 0, // 6: Fabled (glowing red)
+    w >= 32 ? 0.6 + Math.min(12, (w - 32) * 0.14 + bonusLuck * 0.3) : 0,  // 7: Cosmic (glowing purple)
+    w >= 60 ? 0.25 + Math.min(8, (w - 60) * 0.08 + bonusLuck * 0.2) : 0,  // 8: Singularity (black & silver glowing)
+  ];
+  let total = 0;
+  for (let i = minIdx; i < weights.length; i++) total += weights[i];
+  let r = Math.random() * total;
+  for (let i = minIdx; i < weights.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return i;
+  }
+  return minIdx;
+}
+
+// 6 Weapons with balanced DPS parity, distinct roles & Build Synergies / Anti-Synergies
+// Each weapon amplifies its `bestStats` and suffers a real penalty when stacking its `nerfStats`.
+export const WEAPONS = [
+  {
+    id: 'rifle', name: 'Pulse Rifle', color: '#3ff6ff', rgb: [0.25, 0.96, 1.0],
+    rate: 2.75, dmg: 18.0, speed: 1020, life: 1.05, spread: 0.022, pellets: 1, pierce: 2, blast: 0,
+    bestStats: ['crit', 'crit_dmg'], nerfStats: ['rof'],
+    buildHint: '★ CRIT · ⚠ -ROF',
+    perkNames: ['+1 Pierce', '+20% Fire Rate', 'Ricochet', 'Twin-Arc Bounce', 'Singularity Bolts'],
+  },
+  {
+    id: 'machinegun', name: 'Gatling Storm', color: '#ffd23f', rgb: [1.0, 0.82, 0.25],
+    rate: 5.2, dmg: 6.2, speed: 940, life: 0.9, spread: 0.055, pellets: 1, pierce: 0, blast: 0,
+    bestStats: ['dmg', 'crit'], nerfStats: ['rof'],
+    buildHint: '★ DMG/CRIT · ⚠ -ROF',
+    perkNames: ['+1 Pierce', '+20% Fire Rate', 'Cryo Rounds', 'Shredder Flurry', 'Absolute Zero'],
+  },
+  {
+    id: 'shotgun', name: 'Scatter Cannon', color: '#ff7b2e', rgb: [1.0, 0.48, 0.18],
+    rate: 1.2, dmg: 7.8, speed: 820, life: 0.54, spread: 0.16, pellets: 6, pierce: 1, blast: 0,
+    bestStats: ['dmg', 'triple'], nerfStats: ['crit', 'crit_dmg'],
+    buildHint: '★ DMG/MULTI · ⚠ -CRIT',
+    perkNames: ['+1 Pierce', '+20% Fire Rate', 'Heavy Buckshot (+2)', 'Dragon Breath', 'Supernova Shells'],
+  },
+  {
+    id: 'sniper', name: 'Hyper Railgun', color: '#d066ff', rgb: [0.82, 0.4, 1.0],
+    rate: 1.15, dmg: 34.0, speed: 1550, life: 1.25, spread: 0.04, pellets: 1, pierce: 4, blast: 24,
+    bestStats: ['rof', 'crit_dmg'], nerfStats: ['dmg'],
+    buildHint: '★ ROF/CRIT · ⚠ -DMG',
+    perkNames: ['+2 Pierce', '+20% Fire Rate', 'Infinite Rail', 'Plasma Shock', 'Dimensional Pierce'],
+  },
+  {
+    id: 'rocket', name: 'Cluster Pods', color: '#ff3868', rgb: [1.0, 0.22, 0.41],
+    rate: 0.92, dmg: 48.0, speed: 750, life: 1.35, spread: 0.045, pellets: 1, pierce: 0, blast: 78,
+    bestStats: ['dmg', 'rof'], nerfStats: ['crit', 'crit_dmg'],
+    buildHint: '★ DMG/ROF · ⚠ -CRIT',
+    perkNames: ['+25% Blast', '+20% Fire Rate', 'Cluster Bombs', 'Napalm Core', 'Thermobaric'],
+  },
+  {
+    id: 'laser', name: 'Prism Beam', color: '#3dff9a', rgb: [0.24, 1.0, 0.6],
+    rate: 3.4, dmg: 14.5, speed: 1750, life: 0.9, spread: 0.012, pellets: 1, pierce: 4, blast: 0,
+    bestStats: ['rof', 'crit_dmg'], nerfStats: ['dmg'],
+    buildHint: '★ ROF/CDMG · ⚠ -DMG',
+    perkNames: ['+2 Pierce', '+20% Fire Rate', 'Chain Arc', 'Prism Split', 'Gamma Overload'],
+  },
+];
+
+export const WEAPON_MAP = Object.fromEntries(WEAPONS.map((w) => [w.id, w]));
+
+// Computes effective weapon stat multipliers factoring in each weapon's Build Synergy & Anti-Synergy
+export function computeWeaponProfile(w, stats) {
+  const dmgB = Math.max(0, stats.damage - 1);
+  const rofB = Math.max(0, stats.fireRate - 1);
+  const critB = Math.max(0, stats.crit - 0.08);
+  const cdmgB = Math.max(0, stats.critMult - 2.0);
+  const multiB = Math.max(0, stats.multi);
+
+  let effDmg = stats.damage;
+  let effRof = stats.fireRate;
+  let effCrit = stats.crit;
+  let effCritMult = stats.critMult;
+  let spreadMult = 1.0;
+
+  switch (w.id) {
+    case 'rifle':
+      // Pulse Rifle: ★ Crit & Crit Dmg (1.75x) | ⚠ Excess Fire Rate severely destabilizes damage
+      effCrit = 0.08 + critB * 1.75;
+      effCritMult = 2.0 + cdmgB * 1.8;
+      if (rofB > 0) {
+        effRof = 1 + rofB * 0.25;
+        effDmg *= Math.max(0.18, 1 / (1 + rofB * 1.35));
+        spreadMult = 1 + Math.min(1.6, rofB * 0.65);
+      }
+      break;
+
+    case 'machinegun':
+      // Gatling Storm: ★ Damage (1.75x) & Crit (1.6x) | ⚠ Fire Rate overheats barrels (heavily cuts dmg + widens spread!)
+      effDmg = 1 + dmgB * 1.75;
+      effCrit = 0.08 + critB * 1.6;
+      if (rofB > 0) {
+        effRof = 1 + rofB * 0.22;
+        effDmg *= Math.max(0.18, 1 / (1 + rofB * 1.45));
+        spreadMult = 1 + Math.min(1.8, rofB * 0.75);
+      }
+      break;
+
+    case 'shotgun':
+      // Scatter Cannon: ★ Damage (1.65x) & Multi-Shot (bonus dmg per barrel) | ⚠ Crit shatters pellets (heavily nerfs dmg!)
+      effDmg = (1 + dmgB * 1.65) * (1 + multiB * 0.24);
+      if (critB > 0 || cdmgB > 0) {
+        effCrit = 0.08 + critB * 0.15;
+        effDmg *= Math.max(0.18, 1 / (1 + critB * 2.8 + cdmgB * 0.85));
+      }
+      break;
+
+    case 'sniper':
+      // Hyper Railgun: ★ Fire Rate (2.2x massive boost!) & Crit Dmg (1.55x) | ⚠ Damage causes capacitor drag (heavily slows RoF!)
+      effRof = 1 + rofB * 2.2;
+      effCritMult = 2.0 + cdmgB * 1.55;
+      if (dmgB > 0) {
+        effDmg = 1 + dmgB * 0.2;
+        effRof *= Math.max(0.18, 1 / (1 + dmgB * 1.35));
+      }
+      break;
+
+    case 'rocket':
+      // Cluster Pods: ★ Damage (1.8x) & Fire Rate (1.4x) | ⚠ Crit destabilizes warheads (heavily cuts blast/direct dmg!)
+      effDmg = 1 + dmgB * 1.8;
+      effRof = 1 + rofB * 1.4;
+      if (critB > 0 || cdmgB > 0) {
+        effCrit = 0.08 + critB * 0.12;
+        effDmg *= Math.max(0.18, 1 / (1 + critB * 2.6 + cdmgB * 0.8));
+      }
+      break;
+
+    case 'laser':
+      // Prism Beam: ★ Fire Rate (1.85x) & Crit Dmg (1.8x) | ⚠ Flat Damage overfluxes lens (heavily cuts RoF!)
+      effRof = 1 + rofB * 1.85;
+      effCritMult = 2.0 + cdmgB * 1.8;
+      if (dmgB > 0) {
+        effDmg = 1 + dmgB * 0.22;
+        effRof *= Math.max(0.18, 1 / (1 + dmgB * 1.3));
+      }
+      break;
+  }
+
+  return { effDmg, effRof, effCrit, effCritMult, spreadMult };
+}
+
+// Returns 'best' | 'nerf' | null for a gate/stat id against a weapon
+export function getStatSynergy(weaponId, gateOrPerkStat) {
+  const w = WEAPON_MAP[weaponId];
+  if (!w) return null;
+  if (w.bestStats && w.bestStats.includes(gateOrPerkStat)) return 'best';
+  if (w.nerfStats && w.nerfStats.includes(gateOrPerkStat)) return 'nerf';
+  return null;
+}
+
+// Rock-Paper-Scissors Weapon vs Enemy Defense Matchups
+// Gives every weapon distinct advantages & drawbacks against Armor, Shields, and Evasive Swarms.
+export function getWeaponMatchup(weaponId, target, critLv = 0) {
+  const def = target && target.def ? target.def : target;
+  const isArmored = !!(def && (def.armor === 'heavy' || (target && target.affix && target.affix.id === 'armored')));
+  const isShielded = !!(def && def.shielded);
+  const isEvasive = !!(def && (def.evasive || def.splits));
+
+  if (isArmored) {
+    if (weaponId === 'sniper') return { mult: 1.55, tag: 'armor_pierce' };
+    if (weaponId === 'rocket') return { mult: 1.30, tag: 'armor_pierce' };
+    if (weaponId === 'laser') return { mult: 0.72, tag: 'armor_res' };
+    if (weaponId === 'machinegun') return { mult: 0.55, tag: 'armor_res' };
+    if (weaponId === 'shotgun') return { mult: 0.62, tag: 'armor_res' };
+    if (weaponId === 'rifle') return critLv > 0 ? { mult: 1.05, tag: 'armor_pierce' } : { mult: 0.68, tag: 'armor_res' };
+  }
+  if (isShielded) {
+    if (weaponId === 'laser') return { mult: 1.50, tag: 'shield_melt' };
+    if (weaponId === 'rifle') return { mult: 1.25, tag: 'shield_melt' };
+    if (weaponId === 'rocket') return { mult: 0.72, tag: 'shield_res' };
+    if (weaponId === 'shotgun') return { mult: 0.75, tag: 'shield_res' };
+  }
+  if (isEvasive) {
+    if (weaponId === 'shotgun') return { mult: 1.40, tag: 'swarm_shred' };
+    if (weaponId === 'machinegun') return { mult: 1.28, tag: 'swarm_shred' };
+    if (weaponId === 'laser') return { mult: 1.18, tag: 'swarm_shred' };
+    if (weaponId === 'rocket') return { mult: 0.78, tag: 'normal' };
+  }
+  return { mult: 1.0, tag: 'normal' };
+}
+
+// Zero-Brick Weapon Swap: gently remaps conflicting nerf stacks into the new weapon's synergy stats
+// so counter-picking a Weapon Gate on the right lane never bricks your build!
+export function remapStatsForWeapon(stats, oldWeaponId, newWeaponId) {
+  if (!stats || oldWeaponId === newWeaponId) return;
+  const newW = WEAPON_MAP[newWeaponId];
+  if (!newW || !newW.nerfStats) return;
+
+  // Convert excess Fire Rate penalty into Damage or Crit when switching to Rifle/Gatling
+  if (newW.nerfStats.includes('rof') && stats.fireRate > 1.15) {
+    const excess = stats.fireRate - 1.0;
+    const convert = excess * 0.68;
+    stats.fireRate = Math.max(1.0, stats.fireRate - convert);
+    if (newW.bestStats.includes('dmg')) {
+      stats.damage = Math.min(1e120, stats.damage * (1 + convert * 0.75));
+    } else {
+      stats.crit = Math.min(10, stats.crit + convert * 0.25);
+      stats.critMult = Math.min(1e6, stats.critMult + convert * 0.55);
+    }
+  }
+  // Convert excess Damage penalty into Fire Rate when switching to Railgun/Prism Beam
+  if (newW.nerfStats.includes('dmg') && stats.damage > 1.2) {
+    const excess = stats.damage - 1.0;
+    const convert = Math.min(excess * 0.65, 8.0);
+    stats.damage = Math.max(1.0, stats.damage - convert);
+    stats.fireRate = Math.min(1e60, stats.fireRate * (1 + Math.min(1.8, convert * 0.45)));
+  }
+  // Convert excess Crit penalty into Damage when switching to Shotgun/Cluster Pods
+  if (newW.nerfStats.includes('crit') && stats.crit > 0.14) {
+    const excessC = stats.crit - 0.08;
+    const convertC = excessC * 0.65;
+    stats.crit = Math.max(0.08, stats.crit - convertC);
+    stats.damage = Math.min(1e120, stats.damage * (1 + convertC * 1.4));
+  }
+  if (newW.nerfStats.includes('crit_dmg') && stats.critMult > 2.2) {
+    const excessCm = stats.critMult - 2.0;
+    const convertCm = excessCm * 0.6;
+    stats.critMult = Math.max(2.0, stats.critMult - convertCm);
+    stats.damage = Math.min(1e120, stats.damage * (1 + convertCm * 0.35));
+  }
+}
+
+// Telegraphed Wave Archetypes (with counter-pick Weapon Gates on the Right Lane)
+export const WAVE_ARCHETYPES = [
+  {
+    id: 'armored', name: 'ARMORED PHALANX', color: '#ff952b', minWave: 3,
+    hint: 'HEAVY ARMOR · COUNTER: RAILGUN / ROCKETS',
+    counters: ['sniper', 'rocket'],
+    weights: { tank: 42, brute: 26, zombie: 28, runner: 8, shooter: 6, splitter: 4, sniper: 4, summoner: 4 },
+  },
+  {
+    id: 'swarm', name: 'STALKER SWARM', color: '#ff3868', minWave: 2,
+    hint: 'FAST SWARM · COUNTER: SHOTGUN / GATLING',
+    counters: ['shotgun', 'machinegun'],
+    weights: { runner: 48, splitter: 24, zombie: 30, tank: 6, shooter: 6, brute: 4, sniper: 4, summoner: 4 },
+  },
+  {
+    id: 'shielded', name: 'ENERGY BATTERY', color: '#3dff9a', minWave: 4,
+    hint: 'SHIELDED RANGED · COUNTER: PRISM BEAM / RIFLE',
+    counters: ['laser', 'rifle'],
+    weights: { shooter: 36, sniper: 28, summoner: 18, zombie: 22, runner: 10, tank: 6, splitter: 6, brute: 4 },
+  },
+];
+
+export function weaponPerks(weapon, rarIdx) {
+  const out = [];
+  for (let i = 1; i <= Math.min(rarIdx, weapon.perkNames.length); i++) {
+    out.push(weapon.perkNames[i - 1]);
+  }
+  return out;
+}
+
+// Visual Squad Tier Compression (base-10 steps up to 10^12+)
+export const TIERS = [
+  { w: 1, name: 'Trooper', scale: 1.0, color: [0.16, 0.52, 0.98] },
+  { w: 10, name: 'Sergeant', scale: 1.25, color: [0.18, 0.78, 0.92] },
+  { w: 100, name: 'Champion', scale: 1.55, color: [0.96, 0.78, 0.22] },
+  { w: 1000, name: 'Titan', scale: 1.9, color: [0.96, 0.44, 0.18] },
+  { w: 10000, name: 'Colossus', scale: 2.3, color: [0.76, 0.34, 0.96] },
+  { w: 100000, name: 'Avatar', scale: 2.7, color: [0.95, 0.22, 0.46] },
+  { w: 1000000, name: 'Overlord', scale: 3.1, color: [0.25, 0.92, 0.86] },
+  { w: 10000000, name: 'Singularity', scale: 3.5, color: [0.98, 0.96, 1.0] },
+];
+
+// 8 Enemy Types (rebalanced for massive, relentless phalanx hordes)
+export const ENEMY_TYPES = {
+  zombie: {
+    name: 'Shambler', hp: 34, speed: 90, dmg: 16, radius: 13, score: 10, coins: 0.45,
+    mesh: 'knight', color: [0.68, 0.12, 0.14], scale: [19, 27, 19], minWave: 1,
+  },
+  runner: {
+    name: 'Stalker', hp: 24, speed: 142, dmg: 15, radius: 11, score: 15, coins: 0.6,
+    mesh: 'knight', color: [0.82, 0.18, 0.24], scale: [17, 23, 17], minWave: 2, zigzag: true, evasive: true,
+  },
+  tank: {
+    name: 'Juggernaut', hp: 220, speed: 60, dmg: 30, radius: 22, score: 50, coins: 1.8,
+    mesh: 'boss_knight', color: [0.74, 0.11, 0.12], scale: [30, 44, 30], minWave: 3, kbResist: 0.8, armor: 'heavy',
+  },
+  shooter: {
+    name: 'Plasma Drone', hp: 50, speed: 74, dmg: 18, radius: 14, score: 30, coins: 1.2,
+    mesh: 'knight', color: [0.46, 0.20, 0.58], scale: [20, 28, 20], minWave: 4, ranged: 330, shielded: true,
+  },
+  splitter: {
+    name: 'Mitosis Pod', hp: 96, speed: 72, dmg: 18, radius: 18, score: 38, coins: 1.5,
+    mesh: 'knight', color: [0.54, 0.18, 0.64], scale: [23, 32, 23], minWave: 5, splits: 3,
+  },
+  brute: {
+    name: 'Cyber-Brute', hp: 540, speed: 68, dmg: 38, radius: 26, score: 120, coins: 4.5,
+    mesh: 'boss_knight', color: [0.78, 0.10, 0.14], scale: [38, 56, 38], minWave: 6, elite: true, armor: 'heavy',
+  },
+  sniper: {
+    name: 'Laser Walker', hp: 68, speed: 62, dmg: 28, radius: 14, score: 50, coins: 2.0,
+    mesh: 'knight', color: [0.36, 0.18, 0.52], scale: [21, 31, 21], minWave: 8, sniperRange: 440, shielded: true,
+  },
+  summoner: {
+    name: 'Necro Core', hp: 380, speed: 52, dmg: 24, radius: 22, score: 95, coins: 3.8,
+    mesh: 'boss_knight', color: [0.48, 0.16, 0.62], scale: [32, 46, 32], minWave: 12, summoner: true, elite: true, shielded: true,
+  },
+};
+
+// 6 Boss Archetypes + Boss Affixes
+export const BOSS_TYPES = [
+  { kind: 'behemoth', name: 'CRIMSON WARLORD', color: [0.78, 0.10, 0.12], bars: 3, attacks: ['slam', 'summon', 'charge'] },
+  { kind: 'hive', name: 'AMETHYST MATRIARCH', color: [0.54, 0.18, 0.68], bars: 3, attacks: ['radial', 'brood', 'acid'] },
+  { kind: 'warmachine', name: 'IRON JUGGERNAUT', color: [0.82, 0.34, 0.12], bars: 4, attacks: ['spiral', 'sweepLaser', 'missiles'] },
+  { kind: 'reaper', name: 'DREAD KNIGHT', color: [0.36, 0.22, 0.68], bars: 4, attacks: ['blinkSlash', 'voidPull', 'radial'] },
+  { kind: 'colossus', name: 'GOLDEN COLOSSUS', color: [0.92, 0.68, 0.18], bars: 5, attacks: ['pylons', 'solarRing', 'meteor'] },
+  { kind: 'singularity', name: 'THE OVERLORD', color: [0.64, 0.12, 0.28], bars: 6, mega: true, attacks: ['spokes', 'vortex', 'spiral', 'summon'] },
+];
+
+export const BOSS_AFFIXES = [
+  { id: 'overclocked', name: 'Overclocked', desc: '+30% Attack Speed', cdMult: 0.72, hpMult: 1.0, speedMult: 1.25 },
+  { id: 'armored', name: 'Titanium Plated', desc: '+45% Max HP', cdMult: 1.0, hpMult: 1.45, speedMult: 0.95 },
+  { id: 'cryo', name: 'Cryo-Core', desc: 'Chilling Projectiles', cdMult: 0.92, hpMult: 1.15, chill: true },
+  { id: 'volatile', name: 'Volatile Reactor', desc: 'Extra Hazards', cdMult: 0.85, hpMult: 1.1, extraHazards: 2 },
+  { id: 'void', name: 'Void-Touched', desc: 'Periodic Gravity Pulse', cdMult: 0.9, hpMult: 1.25, pull: true },
+];
+
+// Powerups
+export const POWERUPS = [
+  { id: 'rapid', name: 'OVERCLOCK', color: '#ffd23f', rgb: [1.0, 0.82, 0.25], dur: 8 },
+  { id: 'shield', name: 'AEGIS SHIELD', color: '#3ff6ff', rgb: [0.25, 0.96, 1.0], dur: 6 },
+  { id: 'freeze', name: 'CRYO LOCK', color: '#60b5ff', rgb: [0.38, 0.71, 1.0], dur: 6 },
+  { id: 'nuke', name: 'ORBITAL NUKE', color: '#ff4268', rgb: [1.0, 0.26, 0.41], dur: 0 },
+  { id: 'overdrive', name: 'SURGE CELL', color: '#d066ff', rgb: [0.82, 0.4, 1.0], dur: 0 },
+];
+
+// Shoot-to-Upgrade Gate Categories
+export const CAT_COLOR = {
+  army: '#3dff9a',
+  stat: '#3ff6ff',
+  special: '#ffd23f',
+  weapon: '#d066ff',
+};
+
+export const GATE_TYPES = [
+  {
+    id: 'add_small', cat: 'army', w: 22,
+    label: (g, m, t = 0) => `+${fmtNum(Math.max(1, Math.round(2.5 * m)) + t * 2)} Soldiers`,
+    apply: (g, m, t = 0) => g.squad.add(Math.max(1, Math.round(2.5 * m)) + t * 2),
+  },
+  {
+    id: 'add_big', cat: 'army', w: 14,
+    label: (g, m, t = 0) => `+${fmtNum(Math.max(2, Math.round(5 * m)) + t * 4)} Soldiers`,
+    apply: (g, m, t = 0) => g.squad.add(Math.max(2, Math.round(5 * m)) + t * 4),
+  },
+  {
+    id: 'mult_army', cat: 'army', w: 6, minWave: 2,
+    label: (g, m, t = 0) => `×${Math.min(2.8, 1.18 + Math.min(0.45, 0.08 * m) + t * 0.08).toFixed(2)} Army`,
+    apply: (g, m, t = 0) => g.squad.add(Math.max(1, Math.round(g.squad.count * Math.min(1.8, 0.18 + Math.min(0.45, 0.08 * m) + t * 0.08)))),
+  },
+  {
+    id: 'dmg', cat: 'stat', w: 18,
+    label: (g, m, t = 0) => `+${Math.round(Math.min(55, 12 * m)) + t * 10}% Damage`,
+    apply: (g, m, t = 0) => {
+      const pct = (Math.round(Math.min(55, 12 * m)) + t * 10) / 100;
+      g.stats.damage = Math.min(1e120, g.stats.damage * (1 + pct));
+    },
+  },
+  {
+    id: 'rof', cat: 'stat', w: 16,
+    label: (g, m, t = 0) => `+${Math.round(Math.min(45, 10 * m)) + t * 8}% Fire Rate`,
+    apply: (g, m, t = 0) => {
+      const pct = (Math.round(Math.min(45, 10 * m)) + t * 8) / 100;
+      g.stats.fireRate = Math.min(1e60, g.stats.fireRate * (1 + pct));
+    },
+  },
+  {
+    id: 'crit', cat: 'stat', w: 13,
+    label: (g, m, t = 0) => `+${Math.round(Math.min(35, 6 * m)) + t * 5}% Crit Chance`,
+    apply: (g, m, t = 0) => {
+      const pct = (Math.round(Math.min(35, 6 * m)) + t * 5) / 100;
+      g.stats.crit = Math.min(10, g.stats.crit + pct);
+    },
+  },
+  {
+    id: 'crit_dmg', cat: 'stat', w: 11,
+    label: (g, m, t = 0) => `+${Math.round(Math.min(120, 22 * m)) + t * 20}% Crit Dmg`,
+    apply: (g, m, t = 0) => {
+      const pct = (Math.round(Math.min(120, 22 * m)) + t * 20) / 100;
+      g.stats.critMult = Math.min(1e6, g.stats.critMult + pct);
+    },
+  },
+  {
+    id: 'speed', cat: 'stat', w: 9,
+    label: (g, m, t = 0) => `+${Math.round(Math.min(30, 10 * m)) + t * 5}% Move Speed`,
+    apply: (g, m, t = 0) => {
+      const pct = (Math.round(Math.min(30, 10 * m)) + t * 5) / 100;
+      g.stats.moveSpeed = Math.min(2.6, g.stats.moveSpeed + pct);
+    },
+  },
+  {
+    id: 'armor', cat: 'stat', w: 9,
+    label: (g, m, t = 0) => `+${Math.min(4, Math.max(1, Math.round(0.9 * m))) + t} Armor`,
+    apply: (g, m, t = 0) => {
+      const add = Math.min(4, Math.max(1, Math.round(0.9 * m))) + t;
+      g.stats.armor = Math.min(80, g.stats.armor + add);
+    },
+  },
+  {
+    id: 'mk', cat: 'special', w: 10,
+    label: (g, m, t = 0) => `Weapon +${Math.min(4, Math.max(1, Math.round(0.75 * m))) + t} MK`,
+    apply: (g, m, t = 0) => {
+      g.weaponMk += Math.min(4, Math.max(1, Math.round(0.75 * m))) + t;
+    },
+  },
+  {
+    id: 'triple', cat: 'special', w: 8,
+    label: (g, m, t = 0) => (t === 0 && g.stats.multi < 1) ? 'Triple Shot!' : `+${1 + t} Extra Barrel${t > 0 ? 's' : ''}`,
+    apply: (g, m, t = 0) => { g.stats.multi = Math.min(12, g.stats.multi + 1 + t); },
+  },
+  {
+    id: 'drone', cat: 'special', w: 7,
+    label: (g, m, t = 0) => {
+      const n = Math.min(3, Math.max(1, Math.round(m * 0.45))) + t;
+      return `+${n} Orbital Drone${n > 1 ? 's' : ''}`;
+    },
+    apply: (g, m, t = 0) => {
+      g.addDrones(Math.min(3, Math.max(1, Math.round(m * 0.45))) + t);
+    },
+  },
+  ...WEAPONS.map((w) => ({ id: 'w_' + w.id, cat: 'weapon', w: 9, weapon: w.id })),
+];
+
+// 24 In-Run Roguelite Level-Up Draft Perks
+export const LEVEL_PERKS = [
+  { id: 'chain', name: 'Tesla Arc', icon: '⚡', color: '#3ff6ff', max: 6, desc: (l) => `Shots arc lightning to ${2 + l} nearby enemies (${35 + l * 15}% dmg).`, apply: (g) => { g.perks.chain++; } },
+  { id: 'drones', name: 'Orbital Drones', icon: '🛸', color: '#3dff9a', max: 8, desc: () => `Deploy +2 autonomous laser drones orbiting your squad.`, apply: (g) => { g.addDrones(2); } },
+  { id: 'homing', name: 'Micro-Missiles', icon: '🚀', color: '#ff7b2e', max: 6, desc: (l) => `Every ${Math.max(2, 6 - l)} volleys launch homing micro-missiles.`, apply: (g) => { g.perks.homing++; } },
+  { id: 'vortex', name: 'Singularity Core', icon: '🌀', color: '#c45cff', max: 5, desc: () => `Crits have a chance to pull nearby enemies into a vortex.`, apply: (g) => { g.perks.vortex++; } },
+  { id: 'supercrit', name: 'Overcrit Matrix', icon: '💥', color: '#ffd23f', max: 10, desc: () => `+15% Crit Chance & +45% Crit Damage. >100% Crit deals 4×/8×!`, apply: (g) => { g.stats.crit += 0.15; g.stats.critMult += 0.45; } },
+  { id: 'overclock', name: 'Hyper-Barrel', icon: '🔥', color: '#ff3868', max: 10, desc: () => `+24% Fire Rate & +1 Weapon MK level.`, apply: (g) => { g.stats.fireRate *= 1.24; g.weaponMk += 1; } },
+  { id: 'heavy', name: 'Depleted Cores', icon: '🔩', color: '#ff952b', max: 12, desc: () => `+35% Multiplicative Weapon Damage.`, apply: (g) => { g.stats.damage *= 1.35; } },
+  { id: 'ricochet', name: 'Ricochet Matrix', icon: '☄️', color: '#38b6ff', max: 5, desc: () => `All projectiles gain +1 bounce to nearby foes.`, apply: (g) => { g.perks.ricochet++; } },
+  { id: 'cryo_nova', name: 'Frostbite Aura', icon: '❄️', color: '#60b5ff', max: 5, desc: () => `Periodically freeze nearby enemies & boost damage vs chilled +25%.`, apply: (g) => { g.perks.cryoNova++; } },
+  { id: 'execute', name: 'Volatile Kills', icon: '☠️', color: '#ff3b7a', max: 6, desc: () => `Enemies explode on death for AoE damage.`, apply: (g) => { g.perks.explodeDeath++; } },
+  { id: 'vamp', name: 'Nanite Siphon', icon: '🩸', color: '#3dff9a', max: 6, desc: () => `Every 40 kills recruits +1 Trooper & restores squad HP.`, apply: (g) => { g.perks.vamp++; } },
+  { id: 'dash_nova', name: 'Phase Nova', icon: '💨', color: '#3ff6ff', max: 5, desc: () => `Dashing unleashes a shockwave & trims Dash cooldown by 15%.`, apply: (g) => { g.perks.dashNova++; g.stats.dashCd *= 0.85; } },
+  { id: 'od_master', name: 'Overdrive Core', icon: '⚡', color: '#d066ff', max: 5, desc: () => `Overdrive charges 35% faster & grants +50% Overdrive damage.`, apply: (g) => { g.perks.odMult += 0.5; g.stats.odCharge *= 1.35; } },
+  { id: 'boss_slayer', name: 'Titan Bane', icon: '👑', color: '#ffd23f', max: 8, desc: () => `+35% Damage against Elites and Bosses.`, apply: (g) => { g.stats.bossDmg += 0.35; } },
+  { id: 'greed', name: 'Quantum Salvage', icon: '🪙', color: '#ffd23f', max: 8, desc: () => `+30% Coins & +25% XP earned from all sources.`, apply: (g) => { g.stats.coinMult *= 1.3; g.stats.xpMult *= 1.25; } },
+  { id: 'pierce_all', name: 'Rail Penetration', icon: '💠', color: '#c45cff', max: 5, desc: () => `All weapons gain +2 Pierce & less falloff.`, apply: (g) => { g.perks.pierce += 2; } },
+  { id: 'multishot', name: 'Split Chamber', icon: '🔱', color: '#3ff6ff', max: 6, desc: () => `+1 Extra projectile stream for your entire squad.`, apply: (g) => { g.stats.multi += 1; } },
+  { id: 'reinforce', name: 'Drop Pod', icon: '🪖', color: '#3dff9a', max: 10, desc: () => `Immediately deploy +25% Squad Soldiers (min +12).`, apply: (g) => { g.squad.add(Math.max(12, Math.round(g.squad.count * 0.25))); } },
+  { id: 'burn', name: 'Plasma Burn', icon: '🔥', color: '#ff6a2b', max: 5, desc: () => `Hits ignite enemies for stacking thermal damage over time.`, apply: (g) => { g.perks.burn++; } },
+  { id: 'armor_up', name: 'Reactive Plating', icon: '🛡️', color: '#38b6ff', max: 8, desc: () => `+3 Armor & +50% Squad Regen.`, apply: (g) => { g.stats.armor += 3; g.stats.regen *= 1.5; } },
+  { id: 'gate_amp', name: 'Gate Resonance', icon: '🚪', color: '#d066ff', max: 5, desc: () => `Shootable Gates upgrade 40% faster and grant +20% bonus.`, apply: (g) => { g.stats.gatePower *= 1.2; g.stats.gateCharge *= 1.4; } },
+  { id: 'blast_amp', name: 'Concussive Force', icon: '💣', color: '#ff4268', max: 6, desc: () => `+25% Explosion Radius & +35% Blast Damage.`, apply: (g) => { g.stats.blastMult *= 1.35; g.stats.blastRadius *= 1.25; } },
+  { id: 'swift', name: 'Thruster Boots', icon: '👟', color: '#3ff6ff', max: 5, desc: () => `+18% Move Speed & +15% Projectile Velocity.`, apply: (g) => { g.stats.moveSpeed = Math.min(2.8, g.stats.moveSpeed + 0.18); g.stats.projSpeed *= 1.15; } },
+  { id: 'lucky', name: 'Hyper-Luck', icon: '🍀', color: '#3dff9a', max: 6, desc: () => `Higher rarity Gates & +35% Power-Up drop rate.`, apply: (g) => { g.stats.luck += 4; g.stats.dropMult *= 1.35; } },
+];
+
+// 18 Permanent Armory Upgrades (Medals) — deep caps for infinite scaling
+export const UPGRADES = [
+  { id: 'reserves', name: 'Reserves', max: 50, cost: (L) => 12 + L * 10 + Math.floor(L * L * 1.4), desc: (L) => `+${L * 2} starting soldiers`, apply: (g, L) => { g.squad.add(L * 2); } },
+  { id: 'damage', name: 'Hollow Points', max: 200, cost: (L) => Math.floor(15 * Math.pow(1.16, L)), desc: (L) => `×${fmtNum(Math.pow(1.12, L))} weapon damage`, apply: (g, L) => { g.stats.damage *= Math.pow(1.12, L); } },
+  { id: 'rof', name: 'Drill Sergeant', max: 100, cost: (L) => Math.floor(18 * Math.pow(1.18, L)), desc: (L) => `×${fmtNum(Math.pow(1.08, L))} fire rate`, apply: (g, L) => { g.stats.fireRate *= Math.pow(1.08, L); } },
+  { id: 'crit', name: 'Marksmanship', max: 60, cost: (L) => 20 + L * 18 + L * L * 2, desc: (L) => `+${L * 3}% crit chance (can exceed 100%!)`, apply: (g, L) => { g.stats.crit += L * 0.03; } },
+  { id: 'crit_mult', name: 'Lethality Core', max: 80, cost: (L) => 24 + L * 20 + L * L * 2, desc: (L) => `+${L * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += L * 0.25; } },
+  { id: 'multi', name: 'Twin Link', max: 6, cost: (L) => Math.floor(120 * Math.pow(2.8, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi += L; } },
+  { id: 'mk_start', name: 'Armory Forge', max: 50, cost: (L) => Math.floor(40 * Math.pow(1.25, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + L)}`, apply: (g, L) => { g.weaponMk += L; } },
+  { id: 'armor', name: 'Reactive Kevlar', max: 40, cost: (L) => 16 + L * 16 + L * L * 2, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += L; } },
+  { id: 'medic', name: 'Field Medic', max: 30, cost: (L) => 14 + L * 14 + L * L * 2, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
+  { id: 'drones', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(65 * Math.pow(1.85, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
+  { id: 'dash', name: 'Phase Thrusters', max: 15, cost: (L) => 22 + L * 22 + L * L * 3, desc: (L) => `-${Math.min(60, L * 4)}% Dash cooldown`, apply: (g, L) => { g.stats.dashCd *= Math.max(0.4, 1 - L * 0.04); } },
+  { id: 'overdrive', name: 'Surge Capacitor', max: 20, cost: (L) => 25 + L * 25 + L * L * 3, desc: (L) => `+${L * 15}% Overdrive charge & power`, apply: (g, L) => { g.stats.odCharge *= 1 + L * 0.15; g.perks.odMult += L * 0.15; } },
+  { id: 'coin_gain', name: 'Salvage Rig', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% coins earned`, apply: (g, L) => { g.stats.coinMult *= 1 + L * 0.2; } },
+  { id: 'xp_gain', name: 'Combat Telemetry', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% XP earned`, apply: (g, L) => { g.stats.xpMult *= 1 + L * 0.2; } },
+  { id: 'bounty', name: 'Bounty Hunter', max: 50, cost: (L) => Math.floor(30 * Math.pow(1.2, L)), desc: (L) => `+${L * 15}% Medals earned`, apply: () => {} },
+  { id: 'gate_amp', name: 'Gate Amplifier', max: 40, cost: (L) => Math.floor(25 * Math.pow(1.22, L)), desc: (L) => `+${L * 12}% Gate bonus & charge speed`, apply: (g, L) => { g.stats.gatePower *= 1 + L * 0.12; g.stats.gateCharge *= 1 + L * 0.12; } },
+  { id: 'fieldkit', name: 'Field Kit', max: 6, cost: (L) => Math.floor(80 * Math.pow(2.5, L)), desc: (L) => `Start with ${RARITIES[Math.min(RARITIES.length - 1, L)].name} weapon`, apply: (g, L) => { g.weaponRar = Math.max(g.weaponRar, Math.min(RARITIES.length - 1, L)); } },
+  { id: 'boss_bane', name: 'Siege Protocol', max: 50, cost: (L) => Math.floor(25 * Math.pow(1.19, L)), desc: (L) => `+${L * 15}% damage vs Bosses & Elites`, apply: (g, L) => { g.stats.bossDmg += L * 0.15; } },
+];
+
+// 8 Prestige Ascension Nodes (purchased with Ascension Cores)
+export const ASCENSION_NODES = [
+  { id: 'asc_dmg', name: 'Quantum Arsenal', max: 50, cost: (L) => 1 + L * 2, desc: (L) => `×${fmtNum(Math.pow(2, L))} ALL Damage (exponential)`, apply: (g, L) => { g.stats.damage *= Math.pow(2, L); } },
+  { id: 'asc_army', name: 'Cloning Vats', max: 25, cost: (L) => 2 + L * 3, desc: (L) => `×${fmtNum(Math.pow(1.6, L))} Starting Squad & Recruit power`, apply: (g, L) => { if (L > 0) { const bonus = Math.round(g.squad.count * (Math.pow(1.6, L) - 1)); if (bonus > 0) g.squad.add(bonus); g.stats.recruitMult *= Math.pow(1.6, L); } } },
+  { id: 'asc_medals', name: 'War Economy', max: 30, cost: (L) => 1 + L * 2, desc: (L) => `×${fmtNum(Math.pow(1.5, L))} Medals & Coins`, apply: (g, L) => { g.stats.coinMult *= Math.pow(1.5, L); } },
+  { id: 'asc_mk', name: 'Eternal Blueprint', max: 30, cost: (L) => 2 + L * 2, desc: (L) => `+${L * 3} Starting Weapon MK`, apply: (g, L) => { g.weaponMk += L * 3; } },
+  { id: 'asc_perks', name: 'Tactical Genius', max: 2, cost: (L) => 4 + L * 8, desc: (L) => `+${L} Extra Card Choice on Level Up`, apply: () => {} },
+  { id: 'asc_cores', name: 'Core Harvester', max: 20, cost: (L) => 3 + L * 4, desc: (L) => `+${L * 25}% Ascension Cores from Mega-Bosses & Ascend`, apply: () => {} },
+  { id: 'asc_gate', name: 'Gate Overcharge', max: 25, cost: (L) => 2 + L * 3, desc: (L) => `Gates start +${L} upgrade tier(s) higher`, apply: (g, L) => { g.stats.gateStartTier += L; } },
+  { id: 'asc_warp', name: 'Hyper-Warp Drive', max: 20, cost: (L) => 2 + L * 3, desc: (L) => `Sector Warp grants +${L * 35}% extra starting soldiers & MK`, apply: () => {} },
+];
+
+// 20 Achievements
+export const ACHIEVEMENTS = [
+  { id: 'kill_100', name: 'First Blood', desc: 'Eliminate 100 enemies', reward: 15, check: (g) => g.save.kills + g.kills >= 100 },
+  { id: 'kill_2500', name: 'Horde Breaker', desc: 'Eliminate 2,500 enemies', reward: 45, check: (g) => g.save.kills + g.kills >= 2500 },
+  { id: 'kill_25000', name: 'Extinction Event', desc: 'Eliminate 25,000 enemies', reward: 150, check: (g) => g.save.kills + g.kills >= 25000 },
+  { id: 'wave_5', name: 'Boss Challenger', desc: 'Reach Level 5', reward: 20, check: (g) => g.wave >= 5 },
+  { id: 'wave_25', name: 'Singularity Witness', desc: 'Reach Level 25', reward: 80, check: (g) => g.wave >= 25 },
+  { id: 'wave_100', name: 'Centurion', desc: 'Reach Level 100', reward: 250, check: (g) => g.wave >= 100 },
+  { id: 'wave_500', name: 'Endless Commander', desc: 'Reach Level 500', reward: 800, check: (g) => g.wave >= 500 },
+  { id: 'wave_1000', name: 'Millennium Legend', desc: 'Reach Level 1,000', reward: 2500, check: (g) => g.wave >= 1000 },
+  { id: 'army_50', name: 'Platoon', desc: 'Command 50 soldiers at once', reward: 20, check: (g) => g.squad.count >= 50 },
+  { id: 'army_500', name: 'Battalion', desc: 'Command 500 soldiers at once', reward: 60, check: (g) => g.squad.count >= 500 },
+  { id: 'army_10k', name: 'Legion', desc: 'Command 10,000 soldiers at once', reward: 200, check: (g) => g.squad.count >= 10000 },
+  { id: 'combo_50', name: 'Unstoppable', desc: 'Reach a 50× kill combo', reward: 30, check: (g) => g.combo >= 50 },
+  { id: 'combo_200', name: 'Godlike Flow', desc: 'Reach a 200× kill combo', reward: 90, check: (g) => g.combo >= 200 },
+  { id: 'boss_1', name: 'Giant Slayer', desc: 'Defeat your first Boss', reward: 25, check: (g) => g.bossKills >= 1 },
+  { id: 'boss_10', name: 'Titan Crusher', desc: 'Defeat 10 Bosses in one run', reward: 120, check: (g) => g.bossKills >= 10 },
+  { id: 'leg_wep', name: 'Golden Arsenal', desc: 'Wield a Legendary+ weapon', reward: 40, check: (g) => g.weaponRar >= 4 },
+  { id: 'mythic_wep', name: 'Cosmic Forge', desc: 'Wield a Mythic+ weapon', reward: 120, check: (g) => g.weaponRar >= 5 },
+  { id: 'overdrive_1', name: 'Maximum Surge', desc: 'Activate Overdrive', reward: 20, check: (g) => g.overdrive > 0 },
+  { id: 'ascend_1', name: 'Reborn in Neon', desc: 'Ascend for the first time', reward: 200, check: (g) => g.save.ascensions >= 1 },
+  { id: 'runs_5', name: 'Veteran', desc: 'Complete 5 deployments', reward: 25, check: (g) => g.save.runs >= 5 },
+];
