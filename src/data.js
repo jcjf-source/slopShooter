@@ -93,13 +93,25 @@ export const WEAPONS = [
 
 export const WEAPON_MAP = Object.fromEntries(WEAPONS.map((w) => [w.id, w]));
 
-// Computes effective weapon stat multipliers factoring in each weapon's Build Synergy & Anti-Synergy
+// Computes effective weapon stat multipliers factoring in each weapon's Build Synergy & Anti-Synergy.
+// Anti-synergy penalties apply ONLY to in-run excess above permanent Armory/Ascension base stats
+// so buying permanent Armory upgrades NEVER nerfs your weapons!
 export function computeWeaponProfile(w, stats) {
+  const baseDmg = stats.baseDamage || 1;
+  const baseRof = stats.baseFireRate || 1;
+  const baseCrit = stats.baseCrit || 0.08;
+  const baseCdmg = stats.baseCritMult || 2.0;
+
   const dmgB = Math.max(0, stats.damage - 1);
   const rofB = Math.max(0, stats.fireRate - 1);
   const critB = Math.max(0, stats.crit - 0.08);
   const cdmgB = Math.max(0, stats.critMult - 2.0);
   const multiB = Math.max(0, stats.multi);
+
+  const runDmg = Math.max(0, stats.damage - baseDmg);
+  const runRof = Math.max(0, stats.fireRate - baseRof);
+  const runCrit = Math.max(0, stats.crit - baseCrit);
+  const runCdmg = Math.max(0, stats.critMult - baseCdmg);
 
   let effDmg = stats.damage;
   let effRof = stats.fireRate;
@@ -109,63 +121,63 @@ export function computeWeaponProfile(w, stats) {
 
   switch (w.id) {
     case 'rifle':
-      // Pulse Rifle: ★ Crit & Crit Dmg (1.75x) | ⚠ Excess Fire Rate severely destabilizes damage
+      // Pulse Rifle: ★ Crit & Crit Dmg (1.75x) | ⚠ In-run Fire Rate destabilizes damage
       effCrit = 0.08 + critB * 1.75;
       effCritMult = 2.0 + cdmgB * 1.8;
-      if (rofB > 0) {
-        effRof = 1 + rofB * 0.25;
-        effDmg *= Math.max(0.18, 1 / (1 + rofB * 1.35));
-        spreadMult = 1 + Math.min(1.6, rofB * 0.65);
+      if (runRof > 0) {
+        effRof = baseRof + runRof * 0.25;
+        effDmg *= Math.max(0.18, 1 / (1 + runRof * 1.35));
+        spreadMult = 1 + Math.min(1.6, runRof * 0.65);
       }
       break;
 
     case 'machinegun':
-      // Gatling Storm: ★ Damage (1.75x) & Crit (1.6x) | ⚠ Fire Rate overheats barrels (heavily cuts dmg + widens spread!)
+      // Gatling Storm: ★ Damage (1.75x) & Crit (1.6x) | ⚠ In-run Fire Rate overheats barrels
       effDmg = 1 + dmgB * 1.75;
       effCrit = 0.08 + critB * 1.6;
-      if (rofB > 0) {
-        effRof = 1 + rofB * 0.22;
-        effDmg *= Math.max(0.18, 1 / (1 + rofB * 1.45));
-        spreadMult = 1 + Math.min(1.8, rofB * 0.75);
+      if (runRof > 0) {
+        effRof = baseRof + runRof * 0.22;
+        effDmg *= Math.max(0.18, 1 / (1 + runRof * 1.45));
+        spreadMult = 1 + Math.min(1.8, runRof * 0.75);
       }
       break;
 
     case 'shotgun':
-      // Scatter Cannon: ★ Damage (1.65x) & Multi-Shot (bonus dmg per barrel) | ⚠ Crit shatters pellets (heavily nerfs dmg!)
+      // Scatter Cannon: ★ Damage (1.65x) & Multi-Shot | ⚠ In-run Crit shatters pellets
       effDmg = (1 + dmgB * 1.65) * (1 + multiB * 0.24);
-      if (critB > 0 || cdmgB > 0) {
-        effCrit = 0.08 + critB * 0.15;
-        effDmg *= Math.max(0.18, 1 / (1 + critB * 2.8 + cdmgB * 0.85));
+      if (runCrit > 0 || runCdmg > 0) {
+        effCrit = baseCrit + runCrit * 0.15;
+        effDmg *= Math.max(0.18, 1 / (1 + runCrit * 2.8 + runCdmg * 0.85));
       }
       break;
 
     case 'sniper':
-      // Hyper Railgun: ★ Fire Rate (2.2x massive boost!) & Crit Dmg (1.55x) | ⚠ Damage causes capacitor drag (heavily slows RoF!)
+      // Hyper Railgun: ★ Fire Rate (2.2x) & Crit Dmg (1.55x) | ⚠ In-run Damage slows RoF
       effRof = 1 + rofB * 2.2;
       effCritMult = 2.0 + cdmgB * 1.55;
-      if (dmgB > 0) {
-        effDmg = 1 + dmgB * 0.2;
-        effRof *= Math.max(0.18, 1 / (1 + dmgB * 1.35));
+      if (runDmg > 0) {
+        effDmg = baseDmg + runDmg * 0.2;
+        effRof *= Math.max(0.18, 1 / (1 + runDmg * 1.35));
       }
       break;
 
     case 'rocket':
-      // Cluster Pods: ★ Damage (1.8x) & Fire Rate (1.4x) | ⚠ Crit destabilizes warheads (heavily cuts blast/direct dmg!)
+      // Cluster Pods: ★ Damage (1.8x) & Fire Rate (1.4x) | ⚠ In-run Crit destabilizes warheads
       effDmg = 1 + dmgB * 1.8;
       effRof = 1 + rofB * 1.4;
-      if (critB > 0 || cdmgB > 0) {
-        effCrit = 0.08 + critB * 0.12;
-        effDmg *= Math.max(0.18, 1 / (1 + critB * 2.6 + cdmgB * 0.8));
+      if (runCrit > 0 || runCdmg > 0) {
+        effCrit = baseCrit + runCrit * 0.12;
+        effDmg *= Math.max(0.18, 1 / (1 + runCrit * 2.6 + runCdmg * 0.8));
       }
       break;
 
     case 'laser':
-      // Prism Beam: ★ Fire Rate (1.85x) & Crit Dmg (1.8x) | ⚠ Flat Damage overfluxes lens (heavily cuts RoF!)
+      // Prism Beam: ★ Fire Rate (1.85x) & Crit Dmg (1.8x) | ⚠ In-run Damage overfluxes lens
       effRof = 1 + rofB * 1.85;
       effCritMult = 2.0 + cdmgB * 1.8;
-      if (dmgB > 0) {
-        effDmg = 1 + dmgB * 0.22;
-        effRof *= Math.max(0.18, 1 / (1 + dmgB * 1.3));
+      if (runDmg > 0) {
+        effDmg = baseDmg + runDmg * 0.22;
+        effRof *= Math.max(0.18, 1 / (1 + runDmg * 1.3));
       }
       break;
   }
@@ -473,7 +485,6 @@ export const LEVEL_PERKS = [
   { id: 'cryo_nova', name: 'Frostbite Aura', icon: '❄️', color: '#60b5ff', max: 5, desc: () => `Periodically freeze nearby enemies & boost damage vs chilled +25%.`, apply: (g) => { g.perks.cryoNova++; } },
   { id: 'execute', name: 'Volatile Kills', icon: '☠️', color: '#ff3b7a', max: 6, desc: () => `Enemies explode on death for AoE damage.`, apply: (g) => { g.perks.explodeDeath++; } },
   { id: 'vamp', name: 'Nanite Siphon', icon: '🩸', color: '#3dff9a', max: 6, desc: () => `Every 40 kills recruits +1 Trooper & restores squad HP.`, apply: (g) => { g.perks.vamp++; } },
-  { id: 'dash_nova', name: 'Phase Nova', icon: '💨', color: '#3ff6ff', max: 5, desc: () => `Dashing unleashes a shockwave & trims Dash cooldown by 15%.`, apply: (g) => { g.perks.dashNova++; g.stats.dashCd *= 0.85; } },
   { id: 'od_master', name: 'Overdrive Core', icon: '⚡', color: '#d066ff', max: 5, desc: () => `Overdrive charges 35% faster & grants +50% Overdrive damage.`, apply: (g) => { g.perks.odMult += 0.5; g.stats.odCharge *= 1.35; } },
   { id: 'boss_slayer', name: 'Titan Bane', icon: '👑', color: '#ffd23f', max: 8, desc: () => `+35% Damage against Elites and Bosses.`, apply: (g) => { g.stats.bossDmg += 0.35; } },
   { id: 'greed', name: 'Quantum Salvage', icon: '🪙', color: '#ffd23f', max: 8, desc: () => `+30% Coins & +25% XP earned from all sources.`, apply: (g) => { g.stats.coinMult *= 1.3; g.stats.xpMult *= 1.25; } },
@@ -488,6 +499,16 @@ export const LEVEL_PERKS = [
   { id: 'lucky', name: 'Hyper-Luck', icon: '🍀', color: '#3dff9a', max: 6, desc: () => `Higher rarity Gates & +35% Power-Up drop rate.`, apply: (g) => { g.stats.luck += 4; g.stats.dropMult *= 1.35; } },
 ];
 
+// 6 Cross-Perk Duo Synergies (auto-unlocked when both perks reach Lv 2+)
+export const DUO_SYNERGIES = [
+  { id: 'thermal_shatter', req: ['cryo_nova', 'burn'], name: 'Thermal Shatter', icon: '❄️🔥', desc: 'Burning chilled enemies shatter in a 2.2× AoE blast on death!' },
+  { id: 'implosion_chain', req: ['vortex', 'execute'], name: 'Implosion Chain', icon: '🌀☠️', desc: 'Kills inside a Vortex expand it & trigger bonus chain-detonations!' },
+  { id: 'arc_conduit', req: ['chain', 'ricochet'], name: 'Arc Conduit', icon: '⚡☄️', desc: 'Every Ricochet bounce unleashes a free Chain-Lightning jump!' },
+  { id: 'carpet_barrage', req: ['homing', 'blast_amp'], name: 'Carpet Barrage', icon: '🚀💣', desc: 'Homing Micro-Missiles split into 3 cluster sub-munitions!' },
+  { id: 'blood_frenzy', req: ['supercrit', 'vamp'], name: 'Blood Frenzy', icon: '💥🩸', desc: 'Hyper-Crits have a 15% chance to instantly recruit +1 Trooper!' },
+  { id: 'overclock_swarm', req: ['overclock', 'drones'], name: 'Overclocked Swarm', icon: '🔥🛸', desc: 'Orbital Drones fire 2× faster!' },
+];
+
 // Armory categories, in display order
 export const UPGRADE_CATS = [
   { id: 'fire', name: 'Firepower' },
@@ -496,27 +517,27 @@ export const UPGRADE_CATS = [
   { id: 'econ', name: 'Economy' },
 ];
 
-// 18 Permanent Armory Upgrades (Medals) — deliberate build choices with meaningful cost curves
+// Permanent Armory Upgrades (Medals) — accessible Run 1 entry + steep strategic late curves
 export const UPGRADES = [
-  { id: 'reserves', cat: 'squad', icon: '🪖', name: 'Reserves', max: 50, cost: (L) => 25 + L * 22 + Math.floor(L * L * 4.5), desc: (L) => `+${L * 3} starting soldiers`, apply: (g, L) => { g.squad.add(L * 3); } },
+  { id: 'reserves', cat: 'squad', icon: '🪖', name: 'Reserves', max: 50, cost: (L) => 14 + L * 20 + Math.floor(L * L * 4.5), desc: (L) => `+${L * 3} starting soldiers`, apply: (g, L) => { g.squad.add(L * 3); } },
   // Permanent damage is additive per level and capped, so Super/Hyper-Crit and big multipliers are earned in-run
-  { id: 'damage', cat: 'fire', icon: '🎯', name: 'Hollow Points', max: 25, cost: (L) => Math.floor(32 * Math.pow(1.32, L)), desc: (L) => `+${Math.min(25, L) * 8}% weapon damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(25, L) * 0.08; } },
-  { id: 'rof', cat: 'fire', icon: '⚡', name: 'Drill Sergeant', max: 25, cost: (L) => Math.floor(35 * Math.pow(1.32, L)), desc: (L) => `+${Math.min(25, L) * 6}% fire rate (⚠ nerfs Rifle/Gatling!)`, apply: (g, L) => { g.stats.fireRate *= 1 + Math.min(25, L) * 0.06; } },
-  { id: 'crit', cat: 'fire', icon: '✴️', name: 'Marksmanship', max: 16, cost: (L) => 38 + L * 34 + L * L * 5, desc: (L) => `+${Math.min(16, L) * 3}% crit chance`, apply: (g, L) => { g.stats.crit += Math.min(16, L) * 0.03; } },
-  { id: 'crit_mult', cat: 'fire', icon: '💥', name: 'Lethality Core', max: 20, cost: (L) => 42 + L * 38 + L * L * 6, desc: (L) => `+${Math.min(20, L) * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += Math.min(20, L) * 0.25; } },
+  { id: 'damage', cat: 'fire', icon: '🎯', name: 'Hollow Points', max: 25, cost: (L) => Math.floor(16 * Math.pow(1.34, L)), desc: (L) => `+${Math.min(25, L) * 8}% weapon damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(25, L) * 0.08; } },
+  { id: 'rof', cat: 'fire', icon: '⚡', name: 'Drill Sergeant', max: 25, cost: (L) => Math.floor(32 * Math.pow(1.32, L)), desc: (L) => `+${Math.min(25, L) * 6}% base fire rate`, apply: (g, L) => { g.stats.fireRate *= 1 + Math.min(25, L) * 0.06; } },
+  { id: 'crit', cat: 'fire', icon: '✴️', name: 'Marksmanship', max: 16, cost: (L) => 34 + L * 34 + L * L * 5, desc: (L) => `+${Math.min(16, L) * 3}% crit chance`, apply: (g, L) => { g.stats.crit += Math.min(16, L) * 0.03; } },
+  { id: 'crit_mult', cat: 'fire', icon: '💥', name: 'Lethality Core', max: 20, cost: (L) => 38 + L * 38 + L * L * 6, desc: (L) => `+${Math.min(20, L) * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += Math.min(20, L) * 0.25; } },
   { id: 'multi', cat: 'fire', icon: '🔱', name: 'Twin Link', max: 3, cost: (L) => Math.floor(220 * Math.pow(3.2, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + Math.min(3, L)); } },
-  { id: 'mk_start', cat: 'fire', icon: '🛠️', name: 'Armory Forge', max: 20, cost: (L) => Math.floor(65 * Math.pow(1.38, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
-  { id: 'armor', cat: 'squad', icon: '🛡️', name: 'Reactive Kevlar', max: 15, cost: (L) => 32 + L * 30 + L * L * 5, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
-  { id: 'medic', cat: 'squad', icon: '➕', name: 'Field Medic', max: 30, cost: (L) => 28 + L * 26 + L * L * 4, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
+  { id: 'mk_start', cat: 'fire', icon: '🛠️', name: 'Armory Forge', max: 20, cost: (L) => Math.floor(60 * Math.pow(1.38, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
+  { id: 'armor', cat: 'squad', icon: '🛡️', name: 'Reactive Kevlar', max: 15, cost: (L) => 28 + L * 30 + L * L * 5, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
+  { id: 'medic', cat: 'squad', icon: '➕', name: 'Field Medic', max: 30, cost: (L) => 14 + L * 24 + L * L * 4, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
   { id: 'drones', cat: 'squad', icon: '🛸', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(110 * Math.pow(2.0, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
-  { id: 'dash', cat: 'tactics', icon: '💨', name: 'Phase Thrusters', max: 15, cost: (L) => 36 + L * 34 + L * L * 5, desc: (L) => `-${Math.min(60, L * 4)}% Dash cooldown`, apply: (g, L) => { g.stats.dashCd *= Math.max(0.4, 1 - L * 0.04); } },
-  { id: 'overdrive', cat: 'tactics', icon: '🔋', name: 'Surge Capacitor', max: 20, cost: (L) => 40 + L * 38 + L * L * 6, desc: (L) => `+${L * 15}% Overdrive charge & power`, apply: (g, L) => { g.stats.odCharge *= 1 + L * 0.15; g.perks.odMult += L * 0.15; } },
-  { id: 'coin_gain', cat: 'econ', icon: '🪙', name: 'Salvage Rig', max: 50, cost: (L) => Math.floor(38 * Math.pow(1.30, L)), desc: (L) => `+${L * 20}% coins earned`, apply: (g, L) => { g.stats.coinMult *= 1 + L * 0.2; } },
-  { id: 'xp_gain', cat: 'econ', icon: '📡', name: 'Combat Telemetry', max: 50, cost: (L) => Math.floor(38 * Math.pow(1.30, L)), desc: (L) => `+${L * 20}% XP earned`, apply: (g, L) => { g.stats.xpMult *= 1 + L * 0.2; } },
-  { id: 'bounty', cat: 'econ', icon: '🏅', name: 'Bounty Hunter', max: 50, cost: (L) => Math.floor(55 * Math.pow(1.34, L)), desc: (L) => `+${L * 15}% Medals earned`, apply: () => {} },
-  { id: 'gate_amp', cat: 'tactics', icon: '🚪', name: 'Gate Amplifier', max: 40, cost: (L) => Math.floor(45 * Math.pow(1.32, L)), desc: (L) => `+${L * 12}% Gate bonus & charge speed`, apply: (g, L) => { g.stats.gatePower *= 1 + L * 0.12; g.stats.gateCharge *= 1 + L * 0.12; } },
+  { id: 'rerolls', cat: 'tactics', icon: '🎲', name: 'Draft Reroll Chip', max: 3, cost: (L) => Math.floor(55 * Math.pow(2.4, L)), desc: (L) => `+${L} extra Level-Up Draft Reroll(s) per run`, apply: (g, L) => { g.draftRerolls = (g.draftRerolls || 2) + L; } },
+  { id: 'overdrive', cat: 'tactics', icon: '🔋', name: 'Surge Capacitor', max: 20, cost: (L) => 38 + L * 38 + L * L * 6, desc: (L) => `+${L * 15}% Overdrive charge & power`, apply: (g, L) => { g.stats.odCharge *= 1 + L * 0.15; g.perks.odMult += L * 0.15; } },
+  { id: 'coin_gain', cat: 'econ', icon: '🪙', name: 'Salvage Rig', max: 50, cost: (L) => Math.floor(36 * Math.pow(1.30, L)), desc: (L) => `+${L * 20}% coins earned`, apply: (g, L) => { g.stats.coinMult *= 1 + L * 0.2; } },
+  { id: 'xp_gain', cat: 'econ', icon: '📡', name: 'Combat Telemetry', max: 50, cost: (L) => Math.floor(36 * Math.pow(1.30, L)), desc: (L) => `+${L * 20}% XP earned`, apply: (g, L) => { g.stats.xpMult *= 1 + L * 0.2; } },
+  { id: 'bounty', cat: 'econ', icon: '🏅', name: 'Bounty Hunter', max: 50, cost: (L) => Math.floor(50 * Math.pow(1.34, L)), desc: (L) => `+${L * 15}% Medals earned`, apply: () => {} },
+  { id: 'gate_amp', cat: 'tactics', icon: '🚪', name: 'Gate Amplifier', max: 40, cost: (L) => Math.floor(42 * Math.pow(1.32, L)), desc: (L) => `+${L * 12}% Gate bonus & charge speed`, apply: (g, L) => { g.stats.gatePower *= 1 + L * 0.12; g.stats.gateCharge *= 1 + L * 0.12; } },
   { id: 'fieldkit', cat: 'fire', icon: '🎁', name: 'Field Kit', max: 6, cost: (L) => Math.floor(140 * Math.pow(2.8, L)), desc: (L) => `Start with ${RARITIES[Math.min(RARITIES.length - 1, L)].name} weapon`, apply: (g, L) => { g.weaponRar = Math.max(g.weaponRar, Math.min(RARITIES.length - 1, L)); } },
-  { id: 'boss_bane', cat: 'tactics', icon: '🏰', name: 'Siege Protocol', max: 50, cost: (L) => Math.floor(42 * Math.pow(1.30, L)), desc: (L) => `+${L * 15}% damage vs Bosses & Elites`, apply: (g, L) => { g.stats.bossDmg += L * 0.15; } },
+  { id: 'boss_bane', cat: 'tactics', icon: '🏰', name: 'Siege Protocol', max: 50, cost: (L) => Math.floor(40 * Math.pow(1.30, L)), desc: (L) => `+${L * 15}% damage vs Bosses & Elites`, apply: (g, L) => { g.stats.bossDmg += L * 0.15; } },
 ];
 
 // 8 Prestige Ascension Nodes (purchased with Ascension Cores)
@@ -532,26 +553,30 @@ export const ASCENSION_NODES = [
   { id: 'asc_warp', cat: 'asc', icon: '🚀', name: 'Hyper-Warp Drive', max: 20, cost: (L) => 2 + L * 3, desc: (L) => `Sector Warp grants +${L * 35}% extra starting soldiers & MK`, apply: () => {} },
 ];
 
-// 20 Achievements
+// 24 Achievements with progress tracking for locked Feats
 export const ACHIEVEMENTS = [
-  { id: 'kill_100', name: 'First Blood', desc: 'Eliminate 100 enemies', reward: 15, check: (g) => g.save.kills + g.kills >= 100 },
-  { id: 'kill_2500', name: 'Horde Breaker', desc: 'Eliminate 2,500 enemies', reward: 45, check: (g) => g.save.kills + g.kills >= 2500 },
-  { id: 'kill_25000', name: 'Extinction Event', desc: 'Eliminate 25,000 enemies', reward: 150, check: (g) => g.save.kills + g.kills >= 25000 },
-  { id: 'wave_5', name: 'Boss Challenger', desc: 'Reach Level 5', reward: 20, check: (g) => g.wave >= 5 },
-  { id: 'wave_25', name: 'Singularity Witness', desc: 'Reach Level 25', reward: 80, check: (g) => g.wave >= 25 },
-  { id: 'wave_100', name: 'Centurion', desc: 'Reach Level 100', reward: 250, check: (g) => g.wave >= 100 },
-  { id: 'wave_500', name: 'Endless Commander', desc: 'Reach Level 500', reward: 800, check: (g) => g.wave >= 500 },
-  { id: 'wave_1000', name: 'Millennium Legend', desc: 'Reach Level 1,000', reward: 2500, check: (g) => g.wave >= 1000 },
-  { id: 'army_50', name: 'Platoon', desc: 'Command 50 soldiers at once', reward: 20, check: (g) => g.squad.count >= 50 },
-  { id: 'army_500', name: 'Battalion', desc: 'Command 500 soldiers at once', reward: 60, check: (g) => g.squad.count >= 500 },
-  { id: 'army_10k', name: 'Legion', desc: 'Command 10,000 soldiers at once', reward: 200, check: (g) => g.squad.count >= 10000 },
-  { id: 'combo_50', name: 'Unstoppable', desc: 'Reach a 50× kill combo', reward: 30, check: (g) => g.combo >= 50 },
-  { id: 'combo_200', name: 'Godlike Flow', desc: 'Reach a 200× kill combo', reward: 90, check: (g) => g.combo >= 200 },
-  { id: 'boss_1', name: 'Giant Slayer', desc: 'Defeat your first Boss', reward: 25, check: (g) => g.bossKills >= 1 },
-  { id: 'boss_10', name: 'Titan Crusher', desc: 'Defeat 10 Bosses in one run', reward: 120, check: (g) => g.bossKills >= 10 },
-  { id: 'leg_wep', name: 'Golden Arsenal', desc: 'Wield a Legendary+ weapon', reward: 40, check: (g) => g.weaponRar >= 4 },
-  { id: 'mythic_wep', name: 'Cosmic Forge', desc: 'Wield a Mythic+ weapon', reward: 120, check: (g) => g.weaponRar >= 5 },
-  { id: 'overdrive_1', name: 'Maximum Surge', desc: 'Activate Overdrive', reward: 20, check: (g) => g.overdrive > 0 },
-  { id: 'ascend_1', name: 'Reborn in Neon', desc: 'Ascend for the first time', reward: 200, check: (g) => g.save.ascensions >= 1 },
-  { id: 'runs_5', name: 'Veteran', desc: 'Complete 5 deployments', reward: 25, check: (g) => g.save.runs >= 5 },
+  { id: 'kill_100', name: 'First Blood', desc: 'Eliminate 100 enemies', reward: 15, progress: (g) => [g.save.kills + g.kills, 100], check: (g) => g.save.kills + g.kills >= 100 },
+  { id: 'kill_2500', name: 'Horde Breaker', desc: 'Eliminate 2,500 enemies', reward: 45, progress: (g) => [g.save.kills + g.kills, 2500], check: (g) => g.save.kills + g.kills >= 2500 },
+  { id: 'kill_25000', name: 'Extinction Event', desc: 'Eliminate 25,000 enemies', reward: 150, progress: (g) => [g.save.kills + g.kills, 25000], check: (g) => g.save.kills + g.kills >= 25000 },
+  { id: 'wave_5', name: 'Boss Challenger', desc: 'Reach Level 5', reward: 20, progress: (g) => [Math.max(g.save.bestWave, g.wave), 5], check: (g) => g.wave >= 5 },
+  { id: 'wave_10', name: 'Sector Breaker', desc: 'Reach Level 10', reward: 35, progress: (g) => [Math.max(g.save.bestWave, g.wave), 10], check: (g) => g.wave >= 10 },
+  { id: 'wave_20', name: 'Vanguard Elite', desc: 'Reach Level 20', reward: 60, progress: (g) => [Math.max(g.save.bestWave, g.wave), 20], check: (g) => g.wave >= 20 },
+  { id: 'wave_25', name: 'Singularity Witness', desc: 'Reach Level 25', reward: 80, progress: (g) => [Math.max(g.save.bestWave, g.wave), 25], check: (g) => g.wave >= 25 },
+  { id: 'wave_100', name: 'Centurion', desc: 'Reach Level 100', reward: 250, progress: (g) => [Math.max(g.save.bestWave, g.wave), 100], check: (g) => g.wave >= 100 },
+  { id: 'wave_500', name: 'Endless Commander', desc: 'Reach Level 500', reward: 800, progress: (g) => [Math.max(g.save.bestWave, g.wave), 500], check: (g) => g.wave >= 500 },
+  { id: 'wave_1000', name: 'Millennium Legend', desc: 'Reach Level 1,000', reward: 2500, progress: (g) => [Math.max(g.save.bestWave, g.wave), 1000], check: (g) => g.wave >= 1000 },
+  { id: 'colossus_1', name: 'Titan Toppler', desc: 'Fell your first Siege Colossus', reward: 30, progress: (g) => [g.colossusKills || 0, 1], check: (g) => (g.colossusKills || 0) >= 1 },
+  { id: 'gate_evo3', name: 'Overcharger', desc: 'Evolve a Gate to Tier 3+', reward: 25, progress: (g) => [g.maxGateTier || 0, 3], check: (g) => (g.maxGateTier || 0) >= 3 },
+  { id: 'army_50', name: 'Platoon', desc: 'Command 50 soldiers at once', reward: 20, progress: (g) => [g.squad.count, 50], check: (g) => g.squad.count >= 50 },
+  { id: 'army_500', name: 'Battalion', desc: 'Command 500 soldiers at once', reward: 60, progress: (g) => [g.squad.count, 500], check: (g) => g.squad.count >= 500 },
+  { id: 'army_10k', name: 'Legion', desc: 'Command 10,000 soldiers at once', reward: 200, progress: (g) => [g.squad.count, 10000], check: (g) => g.squad.count >= 10000 },
+  { id: 'combo_50', name: 'Unstoppable', desc: 'Reach a 50× kill combo', reward: 30, progress: (g) => [g.combo, 50], check: (g) => g.combo >= 50 },
+  { id: 'combo_200', name: 'Godlike Flow', desc: 'Reach a 200× kill combo', reward: 90, progress: (g) => [g.combo, 200], check: (g) => g.combo >= 200 },
+  { id: 'boss_1', name: 'Giant Slayer', desc: 'Defeat your first Boss', reward: 25, progress: (g) => [g.bossKills, 1], check: (g) => g.bossKills >= 1 },
+  { id: 'boss_10', name: 'Titan Crusher', desc: 'Defeat 10 Bosses in one run', reward: 120, progress: (g) => [g.bossKills, 10], check: (g) => g.bossKills >= 10 },
+  { id: 'leg_wep', name: 'Golden Arsenal', desc: 'Wield a Legendary+ weapon', reward: 40, progress: (g) => [g.weaponRar, 4], check: (g) => g.weaponRar >= 4 },
+  { id: 'mythic_wep', name: 'Cosmic Forge', desc: 'Wield a Mythic+ weapon', reward: 120, progress: (g) => [g.weaponRar, 5], check: (g) => g.weaponRar >= 5 },
+  { id: 'overdrive_1', name: 'Maximum Surge', desc: 'Activate Overdrive', reward: 20, progress: (g) => [g.overdrive > 0 ? 1 : 0, 1], check: (g) => g.overdrive > 0 },
+  { id: 'ascend_1', name: 'Reborn in Neon', desc: 'Ascend for the first time', reward: 200, progress: (g) => [g.save.ascensions, 1], check: (g) => g.save.ascensions >= 1 },
+  { id: 'runs_5', name: 'Veteran', desc: 'Complete 5 deployments', reward: 25, progress: (g) => [g.save.runs, 5], check: (g) => g.save.runs >= 5 },
 ];

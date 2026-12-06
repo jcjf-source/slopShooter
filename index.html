@@ -100,7 +100,6 @@
   <div id="actionBar" class="hidden">
     <button class="actBtn" id="btnRecruit">RECRUIT<small id="recruitCost">30 coins · [F]</small></button>
     <button class="actBtn" id="btnAutoRecruit">AUTO-RECRUIT<small id="autoRecruitTxt">OFF · [R]</small></button>
-    <button class="actBtn ready" id="btnDash">PHASE DASH<small id="dashTxt">READY · [Space]</small></button>
     <button class="actBtn" id="btnOverdrive">OVERDRIVE<small id="odTxt">0%</small></button>
     <button class="actBtn" id="btnAutoAim">AUTO-AIM<small id="autoAimTxt">OFF · [T]</small></button>
     <button class="actBtn" id="btnAutoDraft">AUTO-PERKS<small id="autoDraftTxt">MANUAL · [G]</small></button>
@@ -114,7 +113,7 @@
       WebGL2 is disabled or unavailable in this browser. Enable hardware acceleration for 3D rendering.
     </div>
     <div class="panel">
-      <div><b>Move:</b> WASD / Arrows &nbsp;·&nbsp; <b>Aim:</b> Mouse (auto-fires) &nbsp;·&nbsp; <b>Phase Dash:</b> Space / Right-Click</div>
+      <div><b>Move:</b> WASD / Arrows &nbsp;·&nbsp; <b>Aim:</b> Mouse (auto-fires)</div>
       <div><b>Shootable Gates:</b> Blast upgrade gates to evolve their tier &amp; rarity before claiming them!</div>
       <div><b>Overdrive [E]:</b> Charge on kills, unleash 2.2× fire rate &amp; massive damage surge</div>
       <div><b>Level-Up Perks:</b> Pick roguelite synergies (<b>1/2/3</b> or toggle Auto-Perks <b>[G]</b>) · <b>Auto-Recruit [R]</b></div>
@@ -136,6 +135,9 @@
       <div class="draftSub" id="draftSub">CHOOSE A SYNERGY MODULE</div>
     </div>
     <div class="draftRow" id="draftRow"></div>
+    <div class="draftActions">
+      <button class="btn alt small" id="btnReroll">🎲 REROLL (2) · [R]</button>
+    </div>
   </div>
 
   <!-- Armory / Ascension / Achievements -->
@@ -195,7 +197,9 @@
   <div id="overMenu" class="overlay hidden">
     <h1 class="loss">SQUAD LOST</h1>
     <h3>YOUR LEGION HAS FALLEN</h3>
+    <div id="overBanner" class="overBanner hidden"></div>
     <div class="stats" id="overStats"></div>
+    <div id="overTeaser" class="overTeaser hidden"></div>
     <div>
       <button class="btn" id="btnRestart2">REDEPLOY</button>
       <button class="btn purpleBtn small" id="btnShop2">ARMORY &amp; ASCENSION</button>

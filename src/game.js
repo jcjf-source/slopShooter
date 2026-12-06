@@ -1,5 +1,5 @@
 import { W, VIEW_H, SPAWN_FAR, SPAWN_NEAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, dist2, pick, weightedPick, fmtNum, toRoman, waveScale, mkScale, getBiome } from './utils.js';
-import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES, multiShotStreams } from './data.js';
+import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, DUO_SYNERGIES, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES, multiShotStreams } from './data.js';
 import { Squad, Enemy, Boss, GatePair, Barrel, Pickup, MAX_GUNS } from './entities.js';
 
 const SAVE_KEY = 'squadSurgeV2';
@@ -39,6 +39,7 @@ export class Game {
     this.hazards = [];
     this.particles = [];
     this.debris = [];
+    this.deathPops = [];
     this.rings = [];
     this.beams = [];
     this.floatTexts = [];
@@ -132,6 +133,9 @@ export class Game {
     this.score = 0;
     this.kills = 0;
     this.bossKills = 0;
+    this.colossusKills = 0;
+    this.maxGateTier = 0;
+    this.runStartBestWave = this.save.bestWave || 1;
     this.recruits = 0;
     this.level = 1;
     this.xp = 0;
@@ -201,6 +205,8 @@ export class Game {
       burn: 0,
     };
     this.perkLevels = {};
+    this.duos = new Set();
+    this.draftRerolls = 2;
     this.powers = { rapid: 0, shield: 0, freeze: 0 };
 
     this.enemies.length = 0;
@@ -212,6 +218,7 @@ export class Game {
     this.hazards.length = 0;
     this.particles.length = 0;
     this.debris.length = 0;
+    this.deathPops.length = 0;
     this.rings.length = 0;
     this.beams.length = 0;
     this.floatTexts.length = 0;
@@ -252,9 +259,11 @@ export class Game {
       this.weaponRar = Math.max(this.weaponRar, Math.min(RARITIES.length - 1, Math.floor(this.wave / 25)));
     }
 
-    // In-run damage/fire-rate bonuses add onto these (instead of compounding)
+    // In-run damage/fire-rate/crit bonuses add onto these; anti-synergy penalties only punish in-run excess!
     this.stats.baseDamage = this.stats.damage;
     this.stats.baseFireRate = this.stats.fireRate;
+    this.stats.baseCrit = this.stats.crit;
+    this.stats.baseCritMult = this.stats.critMult;
 
     this.diff = waveScale(this.wave);
     this.renderer.setBiome(getBiome(this.wave));
@@ -317,6 +326,7 @@ export class Game {
     }
 
     const isBoss = n % 5 === 0;
+    if (this.renderer.setBiome) this.renderer.setBiome(biome);
     const totalCount = 1800;
 
     const avail = Object.entries(ENEMY_TYPES).filter(([k, def]) => k !== 'colossus' && n >= def.minWave);
@@ -368,6 +378,7 @@ export class Game {
       this.boss = new Boss(n, bossNum, this);
       this.audio.bossWarn();
       this.renderer.bossDanger = 1.0;
+      if (this.renderer.triggerPortalSurge) this.renderer.triggerPortalSurge(1.4);
       this.showBanner(
         this.boss.mega ? '⚠ MEGA-BOSS DETECTED ⚠' : '⚠ BOSS APPROACHING ⚠',
         this.boss.getName(),
@@ -496,7 +507,16 @@ export class Game {
     this.hitstop = 0.05;
     this.addShake(15);
     this.audio.overdrive();
-    this.spawnRing(this.squad.x, this.squad.y, 240, [0.85, 0.4, 1.0], 0.65);
+    // Overdrive Shockwave: clear nearby enemy bullets in a 280px radius!
+    const sq = this.squad;
+    for (let i = this.enemyBullets.length - 1; i >= 0; i--) {
+      const eb = this.enemyBullets[i];
+      if (dist2(sq.x, sq.y, eb.x, eb.y) < 280 * 280) {
+        this.spawnSpark(eb.x, eb.y, 18, [0.95, 0.72, 1.0], 0.8);
+        this.enemyBullets.splice(i, 1);
+      }
+    }
+    this.spawnRing(this.squad.x, this.squad.y, 280, [0.85, 0.4, 1.0], 0.65);
     this.addFloatText(this.squad.x, this.squad.y, 85, '⚡ OVERDRIVE SURGE! ⚡', '#ffd23f', 26);
   }
 
@@ -543,8 +563,11 @@ export class Game {
       this.spawnRing(this.squad.x, this.squad.y, 130, pw.rgb, 0.5);
       this.audio.powerUp();
       if (pw.id === 'overdrive') {
+        const wasReady = this.odCharge >= 100;
         this.odCharge = Math.min(100, this.odCharge + 55);
-        if (this.odCharge >= 100) this.triggerOverdrive();
+        if (!wasReady && this.odCharge >= 100 && this.overdrive <= 0 && this.audio.overdriveReady) {
+          this.audio.overdriveReady();
+        }
       } else {
         this.powers[pw.id] = pw.dur;
       }
@@ -580,6 +603,13 @@ export class Game {
     this.ui.showDraft(this.draftChoices, this.perkLevels);
   }
 
+  rerollDraft() {
+    if (this.state !== 'draft' || this.draftRerolls <= 0) return;
+    this.draftRerolls--;
+    this.audio.draftPick();
+    this.openDraft();
+  }
+
   pickDraft(idx) {
     if (this.state !== 'draft' || !this.draftChoices[idx]) return;
     const perk = this.draftChoices[idx];
@@ -599,6 +629,18 @@ export class Game {
     this.perkLevels[perk.id] = lvl;
     perk.apply(this, lvl);
     this.addFloatText(this.squad.x, this.squad.y, 85, `${perk.name.toUpperCase()} LV.${lvl}`, perk.color, 18);
+
+    // Check 6 Cross-Perk Duo Synergies (auto-unlocked when both required perks reach Lv 2+)
+    for (const syn of DUO_SYNERGIES) {
+      if (this.duos.has(syn.id)) continue;
+      if ((this.perkLevels[syn.req[0]] || 0) >= 2 && (this.perkLevels[syn.req[1]] || 0) >= 2) {
+        this.duos.add(syn.id);
+        this.audio.achievement();
+        this.addFloatText(this.squad.x, this.squad.y, 115, `★ SYNERGY: ${syn.name.toUpperCase()}! ★`, '#ffe37a', 22);
+        this.spawnRing(this.squad.x, this.squad.y, 150, [1.0, 0.85, 0.25], 0.55);
+        this.ui.toast('DUO SYNERGY UNLOCKED', `${syn.icon} ${syn.name}`, syn.desc);
+      }
+    }
   }
 
   fireVolley() {
@@ -654,7 +696,7 @@ export class Game {
           clamp(this.squad.x + side * 16, laneMinX, laneMaxX), this.squad.y - 10,
           side * 160, -480,
           mDmg, 1.6, 2, 48, [1.0, 0.5, 0.18], 1.4, 2.2,
-          { homing: true, blast: 52, lane, weaponId: 'rocket' }
+          { homing: true, blast: 52, cluster: this.duos.has('carpet_barrage'), lane, weaponId: 'rocket' }
         );
       }
     }
@@ -666,12 +708,29 @@ export class Game {
     else if (this.weaponId === 'machinegun') this.addShake(0.45);
 
     const bRail = this.weaponId === 'sniper' && this.weaponRar >= 3;
-    const bRicochet = this.perks.ricochet + (this.weaponId === 'rifle' && this.weaponRar >= 3 ? 1 : 0);
+    const bRicochet = this.perks.ricochet
+      + (this.weaponId === 'rifle' && this.weaponRar >= 3 ? (this.weaponRar >= 4 ? 2 : 1) : 0)
+      + (this.weaponId === 'laser' && this.weaponRar >= 4 ? 1 : 0);
     const bCryo = this.weaponId === 'machinegun' && this.weaponRar >= 3;
+    const bAbsZero = this.weaponId === 'machinegun' && this.weaponRar >= 5;
+    const bShred = this.weaponId === 'machinegun' && this.weaponRar >= 4;
     const bCluster = this.weaponId === 'rocket' && this.weaponRar >= 3;
-    const bChain = this.perks.chain + (this.weaponId === 'laser' && this.weaponRar >= 3 ? 1 : 0);
+    const bThermo = this.weaponId === 'rocket' && this.weaponRar >= 5;
+    const bChain = this.perks.chain
+      + (this.weaponId === 'laser' && this.weaponRar >= 3 ? (this.weaponRar >= 5 ? 3 : 1) : 0)
+      + (this.weaponId === 'rifle' && this.weaponRar >= 4 ? 1 : 0)
+      + (this.weaponId === 'sniper' && this.weaponRar >= 4 ? 2 : 0);
+    const bSingularity = this.weaponId === 'rifle' && this.weaponRar >= 5;
+    const bBurn = (this.weaponId === 'shotgun' && this.weaponRar >= 4)
+      || (this.weaponId === 'rocket' && this.weaponRar >= 4)
+      || (this.weaponId === 'laser' && this.weaponRar >= 5);
     const bKb = this.weaponId === 'shotgun' ? (this.weaponRar >= 3 ? 3.5 : 2.2) : 1;
     const bPierce = bRail ? 999 : pierce;
+    const bBlast = (this.weaponId === 'shotgun' && this.weaponRar >= 5)
+      ? 44 * this.stats.blastRadius
+      : (this.weaponId === 'sniper' && this.weaponRar >= 5)
+        ? blast * 1.5
+        : (bThermo ? blast * 1.35 : blast);
 
     // Weapon-specific barrel kickback & tight parallel multi-barrel fan caps
     const recoilMap = { sniper: 1.0, shotgun: 0.9, rocket: 0.85, rifle: 0.35, machinegun: 0.25, laser: 0.12 };
@@ -747,7 +806,7 @@ export class Game {
             dmgBase * (step > 1 ? step : 1),
             w.life * 1.45,
             bPierce,
-            blast,
+            bBlast,
             bulletRgb,
             rar.width * this.squad.bulletWidth,
             rar.len,
@@ -757,8 +816,13 @@ export class Game {
               rail: bRail,
               ricochet: bRicochet,
               cryo: bCryo,
+              absZero: bAbsZero,
+              shred: bShred,
               cluster: bCluster,
+              thermo: bThermo,
               chain: bChain,
+              singularity: bSingularity,
+              burn: bBurn,
               kb: bKb,
               arcSide: this.weaponId === 'rocket' ? (m !== 0 ? Math.sign(m) : (((this.volleyCount + i) & 1) ? 1 : -1)) : 0,
             }
@@ -777,8 +841,13 @@ export class Game {
       rail: !!flags.rail,
       ricochet: flags.ricochet || 0,
       cryo: !!flags.cryo,
+      absZero: !!flags.absZero,
+      shred: !!flags.shred,
       cluster: !!flags.cluster,
+      thermo: !!flags.thermo,
       chain: flags.chain || 0,
+      singularity: !!flags.singularity,
+      burn: !!flags.burn,
       kb: flags.kb || 1,
       homing: !!flags.homing,
       arcSide: flags.arcSide || 0,
@@ -819,25 +888,30 @@ export class Game {
   _damageEnemy(e, rawDmg, critLv = 0, noRecurse = false) {
     if (e.hp <= 0) return;
 
-    // Siege Colossus Portal Rift Shield: 92% damage reduction while emerging from the portal (y < -820)
-    if (e.def.colossus && e.y < -820) {
-      rawDmg *= 0.08;
+    // Siege Colossus Portal Rift Shield (92% DR while emerging) & Armor-Break vulnerability (+25% dmg taken per broken stage!)
+    if (e.def.colossus) {
+      if (e.y < -820) rawDmg *= 0.08;
+      else if ((e.breakStage || 0) > 0) rawDmg *= 1 + e.breakStage * 0.25;
     }
 
     e.hp -= rawDmg;
     e.flash = 0.09;
 
-    // Progressive 3D Breakaway Armor Chunks on Siege Colossus!
+    // Progressive 3D Breakaway Armor Chunks + Salvo Cancel Stagger on Siege Colossus!
     if (e.def.colossus && e.hp > 0) {
       const hpFrac = e.hp / Math.max(1, e.maxHp);
       const prevStage = e.breakStage || 0;
       const newStage = hpFrac <= 0.20 ? 4 : hpFrac <= 0.40 ? 3 : hpFrac <= 0.60 ? 2 : hpFrac <= 0.80 ? 1 : 0;
       if (newStage > prevStage) {
         e.breakStage = newStage;
-        const labels = ['', 'ARMOR CRACKED!', 'PAULDRON SHATTERED!', 'CORE EXPOSED!', 'CRITICAL MELTDOWN!'];
+        e.salvoPause = 0;
+        e.salvoShots = 0;
+        e.stunTimer = 1.25;
+        const labels = ['', 'ARMOR CRACKED! (+25% DMG)', 'PAULDRON SHATTERED! (+50% DMG)', 'CORE EXPOSED! (+75% DMG)', 'CRITICAL MELTDOWN! (2× DMG)'];
         this.addFloatText(e.x, e.y, e.scaleY + 26, labels[newStage], '#ff9d2e', 20);
         this.addShake(5.5);
-        this.audio.explode(false);
+        if (this.audio.armorBreak) this.audio.armorBreak(newStage);
+        else this.audio.explode(false);
         this.spawnRing(e.x, e.y, 95, [1.0, 0.55, 0.16], 0.4);
         // Blast off obsidian plates, gold trim chunks & glowing molten shards
         this.spawnDebris(e.x, e.y, e.scaleY * (0.35 + newStage * 0.14), [0.18, 0.17, 0.22], 5, 1.25);
@@ -858,9 +932,16 @@ export class Game {
       this.addFloatText(e.x + rand(-10, 10), e.y, e.scaleY + 12, tag, col, sz);
     }
 
+    // True stacking burn (Plasma Burn perk + Dragon Breath / Napalm Core / Gamma Overload weapon perks)
     if (this.perks.burn > 0) {
-      e.burn = 2.5;
-      e.burnDmg = Math.max(e.burnDmg, rawDmg * 0.25 * this.perks.burn);
+      e.burn = 2.6;
+      e.burnStacks = Math.min(6 + this.perks.burn * 3, (e.burnStacks || 0) + 1);
+      e.burnDmg = Math.min(1e120, (e.burnDmg || 0) + rawDmg * 0.14 * this.perks.burn);
+    }
+
+    // Blood Frenzy Duo Synergy: Hyper-Crits have a 15% chance to instantly recruit +1 Trooper
+    if (critLv >= 2 && this.duos.has('blood_frenzy') && Math.random() < 0.15) {
+      this.squad.add(1);
     }
 
     if (this.perks.vortex > 0 && critLv >= 1 && Math.random() < 0.18 && this.vortexes.length < 5) {
@@ -914,16 +995,37 @@ export class Game {
     this.kills++;
     this.combo++;
     this.comboTimer = 2.6;
-    this.odCharge = Math.min(100, this.odCharge + 0.42 * this.stats.odCharge);
+    const comboBoost = this.combo >= 100 ? 1.6 : this.combo >= 50 ? 1.35 : this.combo >= 25 ? 1.15 : 1.0;
+    const wasOdReady = this.odCharge >= 100;
+    this.odCharge = Math.min(100, this.odCharge + 0.42 * this.stats.odCharge * comboBoost);
+    if (!wasOdReady && this.odCharge >= 100 && this.overdrive <= 0 && this.audio.overdriveReady) {
+      this.audio.overdriveReady();
+    }
     this.audio.kill(this.combo);
+
+    // 60fps instanced 0.16s enemy death-pop (flash white + squash-pop silhouette)
+    if (this.deathPops.length < 90) {
+      this.deathPops.push({
+        mesh: e.def.mesh,
+        x: e.x,
+        y: e.y,
+        sx: e.scaleX,
+        sy: e.scaleY,
+        sz: e.scaleZ,
+        rotY: Math.atan2(this.squad.x - e.x, this.squad.y - e.y),
+        life: 0.16,
+        maxLife: 0.16,
+      });
+    }
 
     const comboMult = 1 + Math.min(5, Math.floor(this.combo / 10) * 0.45);
     this.score += Math.round(e.score * comboMult * (1 + 0.08 * this.wave));
-    // Auto-collect XP immediately on kill (no walking over drops needed)
-    this.addXp(e.coins * 0.42 * this.stats.coinMult);
+    // Auto-collect XP immediately on kill (boosted at high kill combos!)
+    this.addXp(e.coins * 0.42 * this.stats.coinMult * comboBoost);
 
     // Death sparks (extra spectacle + guaranteed power-up when felling a Siege Colossus!)
     if (e.def.colossus) {
+      this.colossusKills++;
       this.addShake(11);
       this.audio.explode(true);
       this.spawnRing(e.x, e.y, 140, [1.0, 0.52, 0.14], 0.55);
@@ -959,6 +1061,41 @@ export class Game {
         rgb: e.def.color,
         exclude: null,
       });
+    }
+
+    // Thermal Shatter Duo Synergy: burning + chilled death triggers 2.2× shatter AoE blast
+    if (this.duos.has('thermal_shatter') && e.burn > 0 && e.slow > 0 && this.delayedBlasts.length < 48) {
+      this.delayedBlasts.push({
+        delay: 0.02,
+        x: e.x,
+        y: e.y,
+        radius: 95,
+        dmg: e.maxHp * 2.2,
+        rgb: [0.45, 0.85, 1.0],
+        exclude: null,
+      });
+    }
+
+    // Implosion Chain Duo Synergy: kills inside a Vortex expand it & trigger bonus chain-detonations
+    if (this.duos.has('implosion_chain') && this.vortexes.length > 0) {
+      for (const v of this.vortexes) {
+        if (dist2(e.x, e.y, v.x, v.y) <= v.r * v.r) {
+          v.r = Math.min(260, v.r + 18);
+          v.life = Math.min(3.5, v.life + 0.35);
+          if (this.delayedBlasts.length < 48) {
+            this.delayedBlasts.push({
+              delay: 0.03,
+              x: e.x,
+              y: e.y,
+              radius: 82,
+              dmg: e.maxHp * 0.75,
+              rgb: [0.76, 0.36, 1.0],
+              exclude: null,
+            });
+          }
+          break;
+        }
+      }
     }
 
     // Nanite Siphon perk
@@ -1065,11 +1202,26 @@ export class Game {
     this.renderer.time = this.time;
     this.renderer.chromatic = lerp(this.renderer.chromatic, 0.0012, dt * 8);
     this.renderer.overdrive = lerp(this.renderer.overdrive, this.overdrive > 0 ? 1 : 0, dt * 6);
-    this.renderer.bossDanger = lerp(this.renderer.bossDanger, this.boss ? 0.65 + 0.35 * Math.sin(this.time * 4) : 0, dt * 4);
+    const hasColossus = this.enemies.some((e) => e.def.colossus);
+    const targetDanger = this.boss
+      ? 0.65 + 0.35 * Math.sin(this.time * 4)
+      : hasColossus
+        ? 0.35 + 0.12 * Math.sin(this.time * 3)
+        : 0;
+    this.renderer.bossDanger = lerp(this.renderer.bossDanger, targetDanger, dt * 4);
 
     if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 36);
 
     if (this.state !== 'playing') {
+      // Smoothly muffle the beat during Drafts instead of hard-cutting
+      if (this.state === 'draft') {
+        this.audio.updateMusic(dt, false, this.overdrive > 0, !!this.boss, {
+          draft: true,
+          danger: this.dangerLevel,
+          bossPhase: this.boss ? this.boss.phase : 0,
+          hasColossus,
+        });
+      }
       // Gentle menu background animation
       if (this.state === 'menu') {
         this.renderer.scroll += 95 * dt;
@@ -1078,7 +1230,12 @@ export class Game {
       return;
     }
 
-    this.audio.updateMusic(dt, true, this.overdrive > 0, !!this.boss);
+    this.audio.updateMusic(dt, true, this.overdrive > 0, !!this.boss, {
+      draft: false,
+      danger: this.dangerLevel,
+      bossPhase: this.boss ? this.boss.phase : 0,
+      hasColossus,
+    });
 
     this._updateDanger(dt);
     if (this.lastStand > 0) {
@@ -1386,7 +1543,7 @@ export class Game {
           }
         }
         if (found) {
-          d.cd = 0.42;
+          d.cd = this.duos.has('overclock_swarm') ? 0.21 : 0.42;
           const ang = Math.atan2(ty - dy, tx - dx);
           this._spawnBullet(
             dx, dy, Math.cos(ang) * 1100, Math.sin(ang) * 1100,
@@ -1416,6 +1573,9 @@ export class Game {
             const ex = laneLeft + i * stepX + rand(-5, 5);
             const ey = rowY + rand(-8, 8);
             this.enemies.push(new Enemy(kind, ex, ey, this.diff));
+            if (kind === 'colossus' && this.renderer.triggerPortalSurge) {
+              this.renderer.triggerPortalSurge(1.25);
+            }
           }
           this.spawnTimer = 0.14;
         }
@@ -1505,9 +1665,12 @@ export class Game {
           if (Math.abs(b.y - gp.y) < 24 && b.x >= gp.x1 - 8 && b.x <= gp.x2 + 8) {
             const slot = gp.slot;
             if (!slot.claimed) {
-              const leveled = slot.pump(b.dmg, this);
+              // Roll crits on gate hits so Crit-focused weapons pump gates at full DPS!
+              const { dmg: gateDmg } = this._rollCrit(b.dmg);
+              const leveled = slot.pump(gateDmg, this);
               this.spawnSpark(b.x, gp.y, 30, b.rgb, 0.9);
               if (leveled) {
+                this.maxGateTier = Math.max(this.maxGateTier, slot.tier || 0);
                 this.addFloatText(gp.cx, gp.y, 96, '★ GATE EVOLVED! ★', '#ffd23f', 18);
                 this.spawnRing(gp.cx, gp.y, 70, [1.0, 0.85, 0.25], 0.35);
               }
@@ -1562,8 +1725,26 @@ export class Game {
         const mult = (hitTarget.elite ? this.stats.bossDmg : 1) * (hitTarget.slow > 0 && this.perks.cryoNova > 0 ? 1.25 : 1);
         const { dmg: rawDmg, critLv } = this._rollCrit(b.dmg * mult);
         const match = getWeaponMatchup(b.weaponId, hitTarget, critLv);
-        const dmg = rawDmg * match.mult;
+        const shredMult = b.shred && hitTarget.def.armor === 'heavy' ? 1.30 : 1.0;
+        const dmg = rawDmg * match.mult * shredMult;
         this._damageEnemy(hitTarget, dmg, critLv);
+
+        // Tier 4-5 Weapon Perks: Burn (Dragon Breath/Napalm/Gamma), Singularity Bolts, Weapon Chain Arc, Absolute Zero
+        if (b.burn && hitTarget.hp > 0) {
+          hitTarget.burn = 2.8;
+          hitTarget.burnStacks = Math.min(10, (hitTarget.burnStacks || 0) + 1);
+          hitTarget.burnDmg = Math.min(1e120, (hitTarget.burnDmg || 0) + dmg * 0.22);
+        }
+        if (b.singularity && critLv >= 1 && Math.random() < 0.22 && this.vortexes.length < 5) {
+          this.vortexes.push({ x: hitTarget.x, y: hitTarget.y, life: 1.5, r: 135 });
+          this.audio.vortex();
+        }
+        if (b.chain > 0 && Math.random() < 0.40) {
+          this._chainLightning(hitTarget, dmg * 0.45, b.chain + 1);
+        }
+        if (b.absZero && hitTarget.hp <= 0 && hitTarget.slow > 0 && this.delayedBlasts.length < 48) {
+          this.delayedBlasts.push({ delay: 0.02, x: hitTarget.x, y: hitTarget.y, radius: 74, dmg: dmg * 0.85, rgb: [0.38, 0.85, 1.0], exclude: hitTarget });
+        }
 
         const isMeatshot = b.weaponId === 'shotgun' && dist2(this.squad.x, this.squad.y, hitTarget.x, hitTarget.y) < 210 * 210;
         this.audio.hit(critLv, isMeatshot ? 'meatshot' : match.tag);
@@ -1612,6 +1793,9 @@ export class Game {
             b.vx = (dx / d) * spd;
             b.vy = (dy / d) * spd;
             b.dmg *= 0.82;
+            if (this.duos.has('arc_conduit')) {
+              this._chainLightning(hitTarget, dmg * 0.45, 2);
+            }
             if (this.audio.ricochet) this.audio.ricochet();
           } else {
             this.bullets.splice(i, 1);
@@ -1626,15 +1810,16 @@ export class Game {
   _bulletBlast(b, dmg, exclude = null) {
     this.explode(b.x, b.y, b.blast, dmg * 0.65, b.rgb, false, exclude);
     if (b.cluster) {
-      for (let c = 0; c < 4; c++) {
-        const a = (c / 4) * Math.PI * 2 + rand(-0.3, 0.3);
-        const dist = b.blast * 0.55;
+      const subCount = b.thermo ? 6 : 4;
+      for (let c = 0; c < subCount; c++) {
+        const a = (c / subCount) * Math.PI * 2 + rand(-0.3, 0.3);
+        const dist = b.blast * 0.58;
         this.delayedBlasts.push({
-          delay: 0.06 + c * 0.045,
+          delay: 0.06 + c * 0.04,
           x: b.x + Math.cos(a) * dist,
           y: b.y + Math.sin(a) * dist,
-          radius: b.blast * 0.55,
-          dmg: dmg * 0.38,
+          radius: b.blast * (b.thermo ? 0.65 : 0.55),
+          dmg: dmg * (b.thermo ? 0.46 : 0.38),
           rgb: b.rgb,
           exclude,
         });
@@ -1732,6 +1917,10 @@ export class Game {
         d.vy *= 0.65;
         d.vrx *= 0.6; d.vry *= 0.6; d.vrz *= 0.6;
       }
+    }
+    for (let i = this.deathPops.length - 1; i >= 0; i--) {
+      this.deathPops[i].life -= dt;
+      if (this.deathPops[i].life <= 0) this.deathPops.splice(i, 1);
     }
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
@@ -1833,6 +2022,12 @@ export class Game {
         r.pushMesh('diamond', dx, dy, 40 + Math.sin(this.time * 5) * 4, 10, 12, 10, this.time * 4, 0.24, 1.0, 0.6, 1.0, 1.6);
       }
       for (const e of this.enemies) e.draw(r, this);
+      for (const dp of this.deathPops) {
+        const p = 1 - clamp(dp.life / dp.maxLife, 0, 1);
+        const wPop = 1 + p * 0.42;
+        const hPop = Math.max(0.15, 1 - p * 0.82);
+        r.pushMesh(dp.mesh, dp.x, dp.y, 0, dp.sx * wPop, dp.sy * hPop, dp.sz * wPop, dp.rotY, 1.0, 0.96, 0.92, 1.0, 2.8);
+      }
       if (this.boss) this.boss.draw(r, this);
       for (const gp of this.gates) gp.draw(r, this);
       for (const pk of this.pickups) pk.draw(r, this);
@@ -1886,9 +2081,10 @@ export class Game {
         }
       }
 
-      // Enemy bullets as bright orbs
+      // Enemy bullets: distinct 2-layer silhouette (dark spinning diamond core + bright crimson/magenta halo)
       for (const eb of this.enemyBullets) {
-        r.pushGlow(eb.x, eb.y, 18, eb.size * 1.9, eb.rgb[0], eb.rgb[1], eb.rgb[2], 1.0);
+        r.pushMesh('diamond', eb.x, eb.y, 18, eb.size * 1.15, eb.size * 1.15, eb.size * 1.15, this.time * 8, 0.14, 0.04, 0.10, 1.0, 0.4);
+        r.pushGlow(eb.x, eb.y, 18, eb.size * 2.1, eb.rgb[0], eb.rgb[1], eb.rgb[2], 1.0);
       }
 
       // Vortexes & Rings

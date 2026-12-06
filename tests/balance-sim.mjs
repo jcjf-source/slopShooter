@@ -182,12 +182,6 @@ function drivePlayer(game, input, policy, lockedWeapon = null) {
     if (d < nearestThreatDist) { nearestThreatDist = d; nearestThreat = e; }
   }
 
-  // Emergency Phase Dash if an enemy or boss is right on top of squad
-  if (sq.dashCd <= 0 && nearestThreat && nearestThreatDist < 72 && policy !== 'casual') {
-    const awayX = sq.x >= nearestThreat.x ? 1 : -1;
-    game.triggerDash({ x: awayX, y: 0.3 });
-  }
-
   // Find best upcoming right-side gate & detect any approaching avoided gate to dodge
   let nextGate = null;
   let nerfGateIncoming = false;

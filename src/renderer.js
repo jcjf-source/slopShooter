@@ -52,6 +52,17 @@ const _ndc = new THREE.Vector2();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _hitPt = new THREE.Vector3();
 const _vp = new THREE.Matrix4();
+const _cSkyBase = new THREE.Color('#ffffff');
+const _cSkyDanger = new THREE.Color('#9c4458');
+const _cFogBase = new THREE.Color('#d4c6ab');
+const _cFogDanger = new THREE.Color('#6b2a3b');
+const _cSunBase = new THREE.Color('#ffe7c2');
+const _cSunDanger = new THREE.Color('#ff8a6b');
+const _cFillBase = new THREE.Color('#6ba8ff');
+const _cFillDanger = new THREE.Color('#d84bff');
+const _cBcnBase = new THREE.Color('#ffe37a');
+const _cBcnDanger = new THREE.Color('#ff2e58');
+const _cTmp = new THREE.Color();
 
 export class WebGLRenderer {
   constructor(canvas) {
@@ -69,6 +80,10 @@ export class WebGLRenderer {
     this.chromatic = 0.0012;
     this.overdrive = 0;
     this.bossDanger = 0;
+    this.portalSurge = 0;
+    this._portalSpin = 0;
+    this._lastRenderTime = 0;
+    this.biomeColor = new THREE.Color('#ffe7c2');
     this.camPos = [0, 560, 1340];
 
     try {
@@ -164,6 +179,7 @@ export class WebGLRenderer {
       new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false })
     );
     this.scene.add(skyDome);
+    this.skyDome = skyDome;
 
     // Crisp procedural mechanical chevron conveyor belt texture (recessed edges + metallic slats + cyan chevrons)
     const cv = document.createElement('canvas');
@@ -311,7 +327,8 @@ export class WebGLRenderer {
     const stanZs = [];
     for (let z = 780; z >= farZ + 100; z -= 220) stanZs.push(z);
     const stanIM = new THREE.InstancedMesh(new THREE.BoxGeometry(36, 46, 36), railCapMat, stanZs.length * 2);
-    const bcnIM = new THREE.InstancedMesh(new THREE.BoxGeometry(10, 10, 10), new THREE.MeshBasicMaterial({ color: '#ffe37a' }), stanZs.length * 2);
+    this.beaconMat = new THREE.MeshBasicMaterial({ color: '#ffe37a' });
+    const bcnIM = new THREE.InstancedMesh(new THREE.BoxGeometry(10, 10, 10), this.beaconMat, stanZs.length * 2);
     stanIM.castShadow = true;
     let si = 0;
     for (const z of stanZs) {
@@ -878,10 +895,11 @@ export class WebGLRenderer {
     _color.setRGB(r * flash, g * flash, b * flash);
     slot.mesh.setColorAt(idx, _color);
 
-    // Push grounded elliptical contact shadow ONLY for non-shadow-casting units (no double-shadowing trooper/boss!)
+    // Push grounded elliptical contact shadow for non-shadow-casting units AND far Colossi/Bosses outside the shadow-map frustum (y < -280)
     if (
       this.shadowCount < MAX_SHADOWS &&
-      (kind === 'knight' || kind === 'enemy_drone' || kind === 'enemy_pod' || kind === 'enemy_summoner' || kind === 'gate_post')
+      (kind === 'knight' || kind === 'enemy_drone' || kind === 'enemy_pod' || kind === 'enemy_summoner' || kind === 'gate_post'
+        || ((kind === 'enemy_colossus' || kind === 'boss_knight') && y < -280))
     ) {
       const sIdx = this.shadowCount++;
       const rad = sx * 0.68;
@@ -960,8 +978,22 @@ export class WebGLRenderer {
     }
   }
 
+  setBiome(biome) {
+    if (biome && biome.accent) {
+      this.biomeColor.set(biome.accent);
+    }
+  }
+
+  triggerPortalSurge(amount = 1.0) {
+    this.portalSurge = Math.min(1.6, Math.max(this.portalSurge, amount));
+  }
+
   render() {
     if (!this.supported) return;
+
+    const dt = clamp(this.time - this._lastRenderTime, 0, 0.05);
+    this._lastRenderTime = this.time;
+    this.portalSurge = Math.max(0, this.portalSurge - dt * 0.72);
 
     // Keep the stone bridge road completely static so enemies visibly march toward the squad;
     // scroll ONLY the right-side mechanical conveyor belt in exact sync with the 68 u/s gates!
@@ -972,25 +1004,45 @@ export class WebGLRenderer {
     this.waterTex.map.offset.y = (this.time * 0.025) % 1;
     this.waterTex.map.offset.x = Math.sin(this.time * 0.25) * 0.03;
 
-    this.sunLight.intensity = 1.85 + this.overdrive * 0.45;
+    // Reactive Atmosphere: biome tinting + bossDanger crimson tension + Overdrive golden surge
+    const dng = clamp(this.bossDanger, 0, 1);
+    const od = clamp(this.overdrive, 0, 1);
+    if (this.skyDome) {
+      _cTmp.copy(_cSkyBase).lerp(this.biomeColor, 0.14).lerp(_cSkyDanger, dng * 0.36);
+      if (od > 0.01) _cTmp.lerp(_cBcnBase, od * 0.16);
+      this.skyDome.material.color.copy(_cTmp);
+    }
+    this.scene.fog.color.copy(_cFogBase).lerp(this.biomeColor, 0.16).lerp(_cFogDanger, dng * 0.34);
+    this.sunLight.color.copy(_cSunBase).lerp(_cSunDanger, dng * 0.42);
+    this.sunLight.intensity = 1.85 + od * 0.45 - dng * 0.22;
+    this.fillLight.color.copy(_cFillBase).lerp(this.biomeColor, 0.22).lerp(_cFillDanger, dng * 0.65);
+    this.fillLight.intensity = 0.42 + dng * 0.36 + od * 0.15;
+    if (this.beaconMat) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.time * (dng > 0.2 ? 9.5 : 2.8));
+      this.beaconMat.color.copy(_cBcnBase).lerp(this.biomeColor, 0.25).lerp(_cBcnDanger, dng * (0.55 + 0.45 * pulse));
+    }
 
-    // Animate the Rift Portal swirling vortex, counter-rotating core & floating crown crystal
+    // Living Rift Portal: spin, scale & floor spill surge dramatically when Colossi or Bosses emerge!
+    const surge = Math.max(this.portalSurge, dng * 0.65);
+    this._portalSpin += dt * (1.15 + surge * 3.8);
     if (this.portalOuter) {
-      this.portalOuter.rotation.z = this.time * 1.15;
-      const pScale = 0.96 + Math.sin(this.time * 3.8) * 0.05;
+      this.portalOuter.rotation.z = this._portalSpin;
+      const pScale = 0.96 + Math.sin(this.time * 3.8) * 0.05 + surge * 0.20;
       this.portalOuter.scale.set(pScale, pScale, 1);
     }
     if (this.portalInner) {
-      this.portalInner.rotation.z = -this.time * 2.1;
-      const iScale = 0.92 + Math.cos(this.time * 5.2) * 0.08;
+      this.portalInner.rotation.z = -this._portalSpin * 1.85;
+      const iScale = 0.92 + Math.cos(this.time * 5.2) * 0.08 + surge * 0.28;
       this.portalInner.scale.set(iScale, iScale, 1);
     }
     if (this.portalGem) {
-      this.portalGem.rotation.y = this.time * 2.4;
-      this.portalGem.position.y = 314 + Math.sin(this.time * 4.0) * 6;
+      this.portalGem.rotation.y = this.time * (2.4 + surge * 4.2);
+      this.portalGem.position.y = 314 + Math.sin(this.time * 4.0) * (6 + surge * 8);
+      const gs = 1 + surge * 0.35;
+      this.portalGem.scale.set(0.85 * gs, 1.45 * gs, 0.85 * gs);
     }
     if (this.portalSpill) {
-      this.portalSpill.material.opacity = 0.42 + Math.sin(this.time * 4.5) * 0.14;
+      this.portalSpill.material.opacity = clamp(0.42 + Math.sin(this.time * 4.5) * 0.14 + surge * 0.38, 0.25, 0.96);
     }
 
     for (let i = 0; i < this.meshList.length; i++) {

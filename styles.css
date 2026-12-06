@@ -208,7 +208,7 @@ canvas {
 #combo small { display: block; font-size: 13px; color: var(--ivory); letter-spacing: 1.5px; }
 
 #powers {
-  position: absolute; left: 50%; transform: translateX(-50%); top: 96px;
+  position: absolute; left: 50%; transform: translateX(-50%); top: 108px;
   display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; pointer-events: none; z-index: 5;
 }
 .chip {
@@ -310,7 +310,7 @@ canvas {
 #banner p { font-size: clamp(12px, 2.2vw, 18px); letter-spacing: 3px; opacity: 0.9; margin-top: 4px; }
 
 #toasts {
-  position: absolute; right: 12px; top: 96px;
+  position: absolute; left: 14px; bottom: 92px;
   display: flex; flex-direction: column; gap: 8px; z-index: 15; pointer-events: none;
 }
 .toast {
@@ -333,6 +333,10 @@ canvas {
   z-index: 20; text-align: center; overflow: auto;
   padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
            max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+/* Showcase the live 3D sunlit bridge & swirling Rift Portal behind the Main Menu */
+#menu.overlay {
+  background: radial-gradient(ellipse at center, rgba(14, 22, 38, 0.24) 0%, rgba(8, 13, 24, 0.68) 100%);
 }
 .overlay h1 {
   font-family: var(--font-display);
@@ -684,59 +688,131 @@ canvas {
 .saveRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 16px; padding-top: 10px; border-top: 2px solid rgba(166, 189, 217, 0.12); }
 .saveRow .btn { margin: 0; }
 
-/* ---------- PHONES (portrait + landscape) ---------- */
+/* ---------- PHONES (portrait + landscape): ultra-slim top HUD strip & 1-row action bar ---------- */
 @media (max-width: 600px), (max-height: 500px) {
   #hud {
-    top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left));
-    width: 196px; padding: 6px 8px 7px; gap: 5px;
-    border-width: 2px; border-top-width: 4px; border-radius: 12px;
-    box-shadow: 0 3px 0 #0b111d;
+    top: calc(6px + env(safe-area-inset-top));
+    left: calc(6px + env(safe-area-inset-left));
+    right: calc(112px + env(safe-area-inset-right));
+    width: auto; max-width: 360px;
+    padding: 4px 7px 5px; gap: 3px;
+    border-width: 1.5px; border-top-width: 3px; border-radius: 10px;
+    box-shadow: 0 2px 0 #0b111d;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 6px;
+    row-gap: 3px;
+    background: rgba(18, 28, 46, 0.86);
   }
-  .hudLbl { font-size: 8.5px; letter-spacing: 0.8px; }
-  .hudHeader { padding-bottom: 5px; gap: 6px; }
-  .hudWaveVal { font-size: 18px; }
-  .hudSquadBlock { min-width: 0; padding: 2px 7px; border-left-width: 3px; border-radius: 7px; }
-  .hudSquadVal { font-size: 15px; }
-  .hudWeapon { padding: 4px 8px 4px; border-width: 2px; border-left-width: 4px; border-radius: 8px; }
-  .hudWeaponTop { margin-bottom: 1px; }
-  .rarPill { font-size: 8px; padding: 1px 5px; }
-  .hudWeaponName { font-size: 13px; }
-  .hudWeaponMods, #buildStats { display: none !important; }
-  .hudMetrics { gap: 4px; }
-  .hudMetric { padding: 3px 4px; border-radius: 7px; border-width: 1.5px; }
-  .hudMetricVal { font-size: 12px; margin-top: 1px; }
-  .hudXpRow { padding: 4px 7px; border-radius: 7px; border-width: 1.5px; }
-  .hudXpTop { margin-bottom: 3px; }
-  .hudLvVal { font-size: 12px; }
-  .xp { height: 7px; }
+  #hBiome, .hudWeaponTop, .hudWeaponMods, #buildStats,
+  .hudHeader .hudLbl, .hudMetric:nth-child(1), .hudMetric:nth-child(3),
+  .hudMetric .hudLbl, .hudXpRow .hudLbl { display: none !important; }
 
-  #topBtns { top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); gap: 5px; }
-  #topBtns button { width: 36px; height: 36px; font-size: 15px; border-radius: 9px; border-width: 2px; }
-  #combo { top: calc(52px + env(safe-area-inset-top)); right: 10px; font-size: 22px; }
+  .hudHeader {
+    display: contents;
+  }
+  .hudWaveBlock {
+    grid-column: 1; grid-row: 1;
+    display: flex; align-items: baseline;
+  }
+  .hudWaveVal {
+    font-size: 14px; margin-top: 0; line-height: 1; white-space: nowrap;
+  }
+  .hudSquadBlock {
+    grid-column: 3; grid-row: 1;
+    min-width: 0; padding: 2px 6px;
+    border-width: 1.5px; border-left-width: 3px; border-radius: 6px;
+    flex-direction: row; align-items: center;
+  }
+  .hudSquadVal { font-size: 13px; margin-top: 0; line-height: 1; white-space: nowrap; }
+
+  .hudWeapon {
+    grid-column: 2; grid-row: 1;
+    padding: 2px 6px; border-width: 1.5px; border-left-width: 3px; border-radius: 6px;
+    box-shadow: none; min-width: 0;
+  }
+  .hudWeaponName { font-size: 11.5px; line-height: 1.1; }
+
+  .hudMetrics {
+    grid-column: 1; grid-row: 2;
+    display: flex; gap: 0;
+  }
+  .hudMetric {
+    padding: 0; border: none; background: transparent; box-shadow: none;
+  }
+  .hudMetricVal { font-size: 11px; margin-top: 0; line-height: 1; }
+  .hudMetric:nth-child(2) .hudMetricVal::before { content: '🪙'; font-size: 9.5px; margin-right: 2px; }
+
+  .hudXpRow {
+    grid-column: 2 / 4; grid-row: 2;
+    padding: 0; border: none; background: transparent;
+    display: flex; align-items: center; gap: 5px;
+  }
+  .hudXpTop { margin-bottom: 0; flex: none; }
+  .hudLvVal { font-size: 10.5px; white-space: nowrap; }
+  .xp { flex: 1; height: 6px; border-width: 1px; }
+
+  #topBtns { top: calc(6px + env(safe-area-inset-top)); right: calc(6px + env(safe-area-inset-right)); gap: 4px; }
+  #topBtns button { width: 32px; height: 32px; font-size: 14px; border-radius: 8px; border-width: 1.5px; box-shadow: 0 2px 0 #0b111d; }
+  #bossBar { top: calc(56px + env(safe-area-inset-top)); width: min(300px, 84vw); }
+  #bossName { font-size: 11px; padding: 2px 10px; border-width: 1.5px; }
+  #bossTrack { height: 14px; border-width: 2px; border-radius: 7px; box-shadow: 0 2px 0 #0b111d; }
+  #bossBarMeta { font-size: 10px; margin-top: 2px; }
+  #powers { top: calc(56px + env(safe-area-inset-top)); gap: 4px; }
+  .chip { padding: 3px 8px; font-size: 10px; border-width: 1.5px; }
+  #combo { top: calc(44px + env(safe-area-inset-top)); right: 8px; font-size: 18px; letter-spacing: 1px; }
+  #combo small { font-size: 9.5px; letter-spacing: 0.6px; }
   #banner { padding: 0 10px; }
   #banner h2 { letter-spacing: 2px; }
   #banner p { letter-spacing: 1.5px; }
-  #toasts { right: 8px; left: auto; max-width: calc(100% - 16px); }
-  .toast { min-width: 0; max-width: 240px; padding: 6px 10px; }
-  .toast .tn { font-size: 13px; }
+  #toasts { right: 8px; left: auto; bottom: 58px; max-width: calc(100% - 16px); }
+  .toast { min-width: 0; max-width: 220px; padding: 5px 9px; }
+  .toast .tn { font-size: 12px; }
 
   #actionBar {
-    left: calc(6px + env(safe-area-inset-left)); right: calc(6px + env(safe-area-inset-right));
-    bottom: calc(6px + env(safe-area-inset-bottom));
+    left: calc(5px + env(safe-area-inset-left)); right: calc(5px + env(safe-area-inset-right));
+    bottom: calc(5px + env(safe-area-inset-bottom));
     transform: none; width: auto; max-width: none;
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px;
   }
   .actBtn {
-    min-width: 0; padding: 5px 3px 4px; border-radius: 9px; border-width: 2px;
-    font-size: 10.5px; letter-spacing: 0.3px; box-shadow: 0 3px 0 #0b111d;
+    min-width: 0; padding: 5px 2px 4px; border-radius: 8px; border-width: 1.5px;
+    font-size: 9.5px; letter-spacing: 0.2px; box-shadow: 0 2px 0 #0b111d;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .actBtn small { font-size: 8.5px; padding: 1px 3px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actBtn small { font-size: 8px; padding: 1px 2px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .actBtn:hover:not(:disabled) { transform: none; }
+
+  /* Compact Draft Cards on phones so all 3 choices + Reroll fit without scrolling */
+  .draftHead { margin-bottom: 10px; }
+  .draftHead h1 { font-size: 26px; letter-spacing: 2px; }
+  .draftSub { font-size: 10.5px; padding: 3px 12px; letter-spacing: 1px; }
+  .draftRow { gap: 8px; }
+  .draftCard {
+    flex: 1 1 100%; max-width: 360px; border-width: 2px; border-radius: 12px;
+    box-shadow: 0 3px 0 #0b111d;
+  }
+  .draftCard:hover { transform: none; }
+  .draftCard .cardHdr { height: 10px; border-bottom-width: 2px; }
+  .draftCard .medallion { width: 38px; height: 38px; margin: 6px auto 2px; font-size: 20px; border-width: 2px; box-shadow: none; }
+  .draftCard .title { font-size: 15px; }
+  .draftCard .pips { margin: 3px 10px 1px; gap: 3px; }
+  .draftCard .pip { width: 10px; height: 4px; }
+  .draftCard .lv { font-size: 10px; margin: 2px 0 4px; }
+  .draftCard .desc { min-height: 0; padding: 6px 8px; margin: 0 10px 6px; font-size: 12px; line-height: 1.3; }
+  .draftCard .stamp { margin: 0 10px 7px; padding: 4px 8px; font-size: 10px; }
+  .draftCard .keyHint { display: none; }
+  .draftActions { margin-top: 8px; }
 }
-/* Landscape phones: one row of six buttons, kept clear of the HUD column */
+/* Landscape phones: keep single 5-button row centered at bottom */
 @media (max-height: 500px) and (orientation: landscape) {
-  #actionBar { left: calc(212px + env(safe-area-inset-left)); grid-template-columns: repeat(6, 1fr); }
+  #actionBar {
+    left: 50%; right: auto; transform: translateX(-50%);
+    width: min(520px, 92vw);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
 }
 
 /* ---------- Armory + menus on phones (portrait, and landscape via the next block) ---------- */
@@ -794,4 +870,81 @@ canvas {
   color: #fffaf0;
   border-color: #ff94a3;
   box-shadow: 0 4px 0 #4d0814;
+}
+
+.draftActions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+}
+#btnReroll:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  transform: none;
+}
+.draftCard .stamp.duo {
+  background: linear-gradient(180deg, #ffd859, #d98e16);
+  color: #1a1000;
+  border-color: #fff3b0;
+  font-weight: 900;
+}
+.featProg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.featBar {
+  flex: 1;
+  height: 7px;
+  border-radius: 4px;
+  background: #070c15;
+  border: 1.5px solid #3c5478;
+  overflow: hidden;
+}
+.featBar div {
+  height: 100%;
+  background: linear-gradient(90deg, #38b6ff, #ffd23f);
+}
+.featProg span {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.overBanner {
+  margin: 0 auto 10px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: rgba(15, 25, 42, 0.9);
+  border: 2px solid #496694;
+  color: #cfe4ff;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 1px;
+}
+.overBanner.record {
+  background: linear-gradient(180deg, #ffd859, #d98e16);
+  border-color: #fff3b0;
+  color: #1a1000;
+  box-shadow: 0 3px 0 #6e4204;
+}
+.overTeaser {
+  margin: 0 auto 12px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(14, 24, 40, 0.9);
+  border: 2px solid #3c5478;
+  color: #dcecff;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.overTeaser.ready {
+  border-color: var(--synergy);
+  color: #c8ffdf;
 }
