@@ -2,10 +2,10 @@
 
 export const W = 640;
 export const VIEW_H = 900;
-export const SPAWN_FAR = -650;
-export const SPAWN_NEAR = -250;
-export const FOG_FAR = -580;
-export const FOG_CLEAR = -40;
+export const SPAWN_FAR = -1040;
+export const SPAWN_NEAR = -700;
+export const FOG_FAR = -1070;
+export const FOG_CLEAR = -940;
 export const DIVIDER_X = 380;
 export const DIVIDER_HALF_W = 14;
 export const DIVIDER_Y_MAX = 520;
@@ -68,16 +68,26 @@ export function toRoman(num) {
 }
 
 // Safe multi-regime scaling curve engineered for Levels 1..50,000+ without Infinity
+// Smooth on Waves 1..5, steep from Wave 6+, PLUS a 3.5x Sector HP wall every 10 levels (W10, W20, W30...)!
 export function waveScale(level) {
   const w = Math.max(1, level);
   const w1 = w - 1;
+  const sectorTier = Math.floor(w / 10);
+  const sectorHpMult = Math.pow(3.5, Math.min(sectorTier, 12))
+    * Math.pow(1.45, Math.min(Math.max(0, sectorTier - 12), 100));
+
   const hp = (1 + 1.25 * w1)
-    * Math.pow(1.18, Math.min(w1, 250))
+    * sectorHpMult
+    * Math.pow(1.18, Math.min(w1, 4))
+    * Math.pow(1.42, Math.min(Math.max(0, w1 - 4), 40))
+    * Math.pow(1.14, Math.min(Math.max(0, w1 - 44), 206))
     * Math.pow(1.022, Math.min(Math.max(0, w1 - 250), 750))
     * Math.pow(1.0055, Math.min(Math.max(0, w1 - 1000), 40000));
 
   const dmg = (1 + 0.42 * w1)
-    * Math.pow(1.06, Math.min(w1, 300))
+    * Math.pow(1.06, Math.min(w1, 4))
+    * Math.pow(1.12, Math.min(Math.max(0, w1 - 4), 60))
+    * Math.pow(1.045, Math.min(Math.max(0, w1 - 64), 236))
     * Math.pow(1.006, Math.min(Math.max(0, w1 - 300), 40000));
 
   const coin = (1 + 0.20 * w1)

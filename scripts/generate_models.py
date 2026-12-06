@@ -202,6 +202,30 @@ def export_model(parts, filename, normalize_height=None, center_xy=True, ground_
         v.co.z = (v.co.z - cz) * s
     obj.data.update()
 
+    # Apply 42-degree EDGE_SPLIT so armor bevels, sword edges & gun receivers catch crisp planar light breaks
+    es = obj.modifiers.new(name="EdgeSplit", type="EDGE_SPLIT")
+    es.use_edge_angle = True
+    es.split_angle = math.radians(42)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.modifier_apply(modifier=es.name)
+
+    # Bake 3-Tone Vertical Value Ramp (dark boots -> mid torso -> bright helmet/pauldrons) on character models
+    if normalize_height is not None and obj.data.color_attributes:
+        col_attr = obj.data.color_attributes.active_color
+        verts_co = obj.data.vertices
+        for loop in obj.data.loops:
+            z = verts_co[loop.vertex_index].co.z
+            t = max(0.0, min(1.0, z / normalize_height))
+            ramp = 0.68 + 0.44 * (t ** 0.85)  # 0.68 at boots -> 1.12 at helmet/crest
+            c = col_attr.data[loop.index].color
+            col_attr.data[loop.index].color = (
+                min(1.0, c[0] * ramp),
+                min(1.0, c[1] * ramp),
+                min(1.0, c[2] * ramp),
+                c[3],
+            )
+        obj.data.update()
+
     # Assign a single neutral Principled BSDF material driven by COLOR_0 vertex colors
     mat = bpy.data.materials.new(name="VertexMat")
     mat.use_nodes = True
@@ -232,11 +256,12 @@ def export_model(parts, filename, normalize_height=None, center_xy=True, ground_
 def build_trooper():
     clear_scene()
     parts = []
-    armor = (1.0, 1.0, 1.0)
-    trim = (0.76, 0.84, 0.94)
-    dark = (0.20, 0.23, 0.28)
-    visor = (0.10, 0.14, 0.22)
-    accent = (0.55, 0.92, 1.0)
+    # Alpha = 1.0 -> team-tinted armor; Alpha = 0.0 -> preserved true steel/dark/cyan accents!
+    armor = (1.0, 1.0, 1.0, 1.0)
+    trim = (0.82, 0.88, 0.96, 0.0)
+    dark = (0.20, 0.23, 0.28, 0.0)
+    visor = (0.12, 0.16, 0.24, 0.0)
+    accent = (0.35, 0.96, 1.0, 0.0)
 
     # Armored boots + shin greaves + knee pads
     for sx, sy in [(-0.15, -0.02), (0.15, 0.02)]:
@@ -249,29 +274,31 @@ def build_trooper():
     add_box(parts, "buckle", (0.12, 0.06, 0.08), (0, 0.14, 0.40), trim, bevel=0.015)
 
     # Tapered hero breastplate + sternum crest
-    add_cyl(parts, "torso", 0.21, 0.27, 0.34, 10, (0, 0, 0.58), armor)
-    add_box(parts, "chest_plate", (0.42, 0.16, 0.26), (0, 0.12, 0.60), armor, bevel=0.035)
+    add_cyl(parts, "torso", 0.21, 0.28, 0.34, 10, (0, 0, 0.58), armor)
+    add_box(parts, "chest_plate", (0.44, 0.16, 0.26), (0, 0.12, 0.60), armor, bevel=0.035)
     add_box(parts, "chest_core", (0.10, 0.06, 0.10), (0, 0.20, 0.62), accent, bevel=0.015)
 
-    # Tactical thruster backpack (on -Y back)
-    add_box(parts, "pack", (0.34, 0.18, 0.30), (0, -0.20, 0.60), trim, bevel=0.03)
-    for sx in [-0.10, 0.10]:
-        add_cyl(parts, "thruster", 0.055, 0.04, 0.14, 8, (sx, -0.26, 0.46), dark, rot=(0.25, 0, 0))
+    # Rear-facing Tactical Thruster Jetpack (-Y back — primary 46-deg camera view!)
+    add_box(parts, "pack", (0.36, 0.20, 0.32), (0, -0.21, 0.61), trim, bevel=0.03)
+    add_box(parts, "pack_core", (0.14, 0.06, 0.18), (0, -0.32, 0.63), accent, bevel=0.015)
+    for sx in [-0.11, 0.11]:
+        add_cyl(parts, "thruster", 0.065, 0.045, 0.16, 8, (sx, -0.28, 0.46), dark, rot=(0.28, 0, 0))
+        add_cyl(parts, "nozzle_glow", 0.045, 0.035, 0.04, 8, (sx, -0.31, 0.39), accent, rot=(0.28, 0, 0))
 
-    # Oversized rounded shoulder pauldrons + upper arms + gauntlets
+    # Oversized angular shoulder pauldrons + upper arms + gauntlets
     for sx in [-1, 1]:
-        add_sphere(parts, "pauldron", 0.17, 10, 8, (sx * 0.33, 0, 0.68), armor, scale=(1.05, 1.0, 0.92))
-        add_cyl(parts, "pauldron_rim", 0.175, 0.175, 0.04, 10, (sx * 0.33, 0, 0.62), trim)
+        add_sphere(parts, "pauldron", 0.19, 10, 8, (sx * 0.35, 0, 0.69), armor, scale=(1.12, 1.0, 0.92))
+        add_cyl(parts, "pauldron_rim", 0.195, 0.195, 0.045, 10, (sx * 0.35, 0, 0.62), trim)
         add_cyl(parts, "arm", 0.07, 0.08, 0.24, 8, (sx * 0.31, 0.08, 0.52), dark, rot=(-0.55, 0, sx * -0.18))
         add_sphere(parts, "gauntlet", 0.075, 8, 6, (sx * 0.26, 0.18, 0.47), armor)
 
-    # Domed tactical helmet + brow ridge + recessed visor + ear pods
-    add_sphere(parts, "helm", 0.21, 12, 10, (0, 0.01, 0.90), armor, scale=(0.98, 1.04, 0.94))
-    add_box(parts, "visor", (0.28, 0.12, 0.10), (0, 0.17, 0.89), visor, bevel=0.025)
-    add_box(parts, "brow", (0.30, 0.10, 0.05), (0, 0.17, 0.96), trim, bevel=0.015)
-    add_box(parts, "crest", (0.06, 0.26, 0.07), (0, -0.01, 1.08), trim, bevel=0.015)
+    # Domed tactical helmet + brow ridge + recessed visor + bright rear crest stripe
+    add_sphere(parts, "helm", 0.22, 12, 10, (0, 0.01, 0.91), armor, scale=(0.98, 1.04, 0.94))
+    add_box(parts, "visor", (0.28, 0.12, 0.10), (0, 0.17, 0.90), visor, bevel=0.025)
+    add_box(parts, "brow", (0.30, 0.10, 0.05), (0, 0.17, 0.97), trim, bevel=0.015)
+    add_box(parts, "crest", (0.07, 0.30, 0.08), (0, -0.02, 1.09), accent, bevel=0.015)
     for sx in [-1, 1]:
-        add_cyl(parts, "ear", 0.055, 0.055, 0.06, 8, (sx * 0.21, 0, 0.89), dark, rot=(0, math.pi * 0.5, 0))
+        add_cyl(parts, "ear", 0.058, 0.058, 0.065, 8, (sx * 0.22, 0, 0.90), dark, rot=(0, math.pi * 0.5, 0))
 
     export_model(parts, "trooper.glb", normalize_height=1.0)
 
@@ -282,10 +309,10 @@ def build_trooper():
 def build_knight():
     clear_scene()
     parts = []
-    armor = (1.0, 1.0, 1.0)
-    trim = (0.64, 0.58, 0.58)
-    dark = (0.22, 0.18, 0.20)
-    steel = (0.82, 0.85, 0.90)
+    armor = (1.0, 1.0, 1.0, 1.0)
+    trim = (0.72, 0.68, 0.64, 0.0)
+    dark = (0.20, 0.18, 0.20, 0.0)
+    steel = (0.86, 0.90, 0.95, 0.0)
 
     # Marching armored legs & boots
     add_cyl(parts, "leg_l", 0.08, 0.095, 0.34, 6, (-0.13, -0.05, 0.18), dark, rot=(-0.22, 0, 0))
@@ -295,32 +322,32 @@ def build_knight():
 
     # Flared tasset skirt + breastplate
     add_cyl(parts, "skirt", 0.25, 0.19, 0.18, 8, (0, 0, 0.36), dark)
-    add_cyl(parts, "torso", 0.20, 0.25, 0.34, 8, (0, 0, 0.56), armor)
-    add_box(parts, "chest", (0.36, 0.16, 0.24), (0, -0.10, 0.58), armor, bevel=0.025)
+    add_cyl(parts, "torso", 0.20, 0.26, 0.34, 8, (0, 0, 0.56), armor)
+    add_box(parts, "chest", (0.38, 0.16, 0.24), (0, -0.10, 0.58), armor, bevel=0.025)
 
-    # Rounded shoulder pauldrons
+    # Broad shoulder pauldrons
     for sx in [-1, 1]:
-        add_sphere(parts, "pauldron", 0.15, 8, 6, (sx * 0.29, 0, 0.66), armor, scale=(1.05, 1.0, 0.92))
+        add_sphere(parts, "pauldron", 0.165, 8, 6, (sx * 0.31, 0, 0.67), armor, scale=(1.08, 1.0, 0.92))
 
-    # Rounded sallet/kettle helmet with flared brim & dark visor slit (matches reference!)
-    add_sphere(parts, "helm", 0.20, 10, 8, (0, 0, 0.88), armor, scale=(0.96, 1.0, 0.98))
-    add_cyl(parts, "brim", 0.26, 0.21, 0.06, 10, (0, -0.01, 0.82), trim)
-    add_box(parts, "face", (0.20, 0.12, 0.13), (0, -0.14, 0.79), dark, bevel=0.015)
+    # Rounded sallet/kettle helmet with flared metallic brim & dark visor slit
+    add_sphere(parts, "helm", 0.21, 10, 8, (0, 0, 0.89), armor, scale=(0.96, 1.0, 0.98))
+    add_cyl(parts, "brim", 0.27, 0.22, 0.06, 10, (0, -0.01, 0.83), trim)
+    add_box(parts, "face", (0.20, 0.12, 0.13), (0, -0.14, 0.80), dark, bevel=0.015)
 
     # Curved beveled heater/kite shield on right side (+X, -Y)
     add_kite_shield(
         parts, "shield",
-        width=0.44, height=0.56, depth=0.06,
-        pos=(0.26, -0.26, 0.46),
+        width=0.46, height=0.58, depth=0.06,
+        pos=(0.28, -0.27, 0.46),
         rot=(0.06, 0.0, 0.36),
-        fill_col=(0.94, 0.90, 0.90),
+        fill_col=(0.96, 0.92, 0.92, 1.0),
         rim_col=trim,
         boss_col=steel,
     )
 
-    # Sculpted broadsword in left hand (-X, -Y)
-    add_box(parts, "blade", (0.055, 0.10, 0.46), (-0.34, -0.18, 0.54), steel, rot=(-0.55, -0.15, 0), bevel=0.012)
-    add_box(parts, "guard", (0.18, 0.06, 0.05), (-0.31, -0.08, 0.38), trim, rot=(-0.55, -0.15, 0), bevel=0.01)
+    # Wider, flared steel broadsword in left hand (-X, -Y) for crisp 46-deg silhouette
+    add_box(parts, "blade", (0.075, 0.13, 0.54), (-0.42, -0.22, 0.56), steel, rot=(-0.55, -0.22, 0), bevel=0.014)
+    add_box(parts, "guard", (0.22, 0.07, 0.055), (-0.36, -0.10, 0.38), trim, rot=(-0.55, -0.22, 0), bevel=0.012)
 
     export_model(parts, "knight.glb", normalize_height=1.0)
 
@@ -331,56 +358,185 @@ def build_knight():
 def build_boss_knight():
     clear_scene()
     parts = []
-    armor = (1.0, 1.0, 1.0)
-    trim = (0.62, 0.56, 0.56)
-    dark = (0.16, 0.14, 0.17)
-    steel = (0.86, 0.89, 0.94)
-    gold = (0.95, 0.78, 0.32)
+    armor = (1.0, 1.0, 1.0, 1.0)
+    trim = (0.72, 0.68, 0.64, 0.0)
+    dark = (0.16, 0.14, 0.18, 0.0)
+    steel = (0.90, 0.93, 0.97, 0.0)
+    gold = (0.98, 0.80, 0.30, 0.0)
 
     # Thick juggernaut greaves & armored boots
     for sx, sy, rx in [(-0.18, -0.06, -0.16), (0.18, 0.06, 0.16)]:
         add_box(parts, "boot", (0.20, 0.28, 0.11), (sx, sy - 0.03, 0.055), dark, bevel=0.025)
         add_cyl(parts, "greave", 0.115, 0.13, 0.34, 10, (sx, sy, 0.24), armor, rot=(rx, 0, 0))
-        add_sphere(parts, "knee", 0.10, 8, 6, (sx, sy - 0.09, 0.26), trim)
+        add_sphere(parts, "knee", 0.10, 8, 6, (sx, sy - 0.09, 0.26), gold)
 
     # Layered tasset skirt + massive broad chestplate
     add_cyl(parts, "skirt", 0.33, 0.25, 0.24, 10, (0, 0, 0.40), armor)
     add_box(parts, "belt", (0.54, 0.36, 0.10), (0, 0, 0.46), dark, bevel=0.02)
-    add_box(parts, "buckle", (0.14, 0.08, 0.10), (0, -0.18, 0.46), gold, bevel=0.015)
+    add_box(parts, "buckle", (0.15, 0.09, 0.11), (0, -0.18, 0.46), gold, bevel=0.015)
     add_cyl(parts, "torso", 0.26, 0.36, 0.40, 10, (0, 0, 0.64), armor)
     add_box(parts, "breastplate", (0.56, 0.24, 0.34), (0, -0.14, 0.66), armor, bevel=0.04)
 
     # Flowing armored cape down the back (+Y)
-    add_box(parts, "cape", (0.56, 0.07, 0.64), (0, 0.26, 0.48), (0.55, 0.10, 0.12), rot=(0.18, 0, 0), bevel=0.02)
+    add_box(parts, "cape", (0.56, 0.07, 0.64), (0, 0.26, 0.48), (0.58, 0.10, 0.14, 0.0), rot=(0.18, 0, 0), bevel=0.02)
 
     # Oversized multi-plate juggernaut pauldrons + gauntlets
     for sx in [-1, 1]:
-        add_sphere(parts, "pauldron_main", 0.23, 12, 10, (sx * 0.42, -0.02, 0.74), armor, scale=(1.08, 1.0, 0.94))
-        add_cyl(parts, "pauldron_rim", 0.235, 0.235, 0.05, 12, (sx * 0.42, -0.02, 0.66), trim)
+        add_sphere(parts, "pauldron_main", 0.24, 12, 10, (sx * 0.44, -0.02, 0.75), armor, scale=(1.10, 1.0, 0.94))
+        add_cyl(parts, "pauldron_rim", 0.245, 0.245, 0.055, 12, (sx * 0.44, -0.02, 0.67), gold)
         add_cyl(parts, "arm", 0.10, 0.11, 0.30, 8, (sx * 0.44, -0.10, 0.52), dark, rot=(-0.4, 0, sx * 0.15))
 
-    # Heavy great-helm with flared brim, deep dark visor, and crest
+    # Heavy great-helm with flared brim, deep dark visor, twin horns & gold crest
     add_sphere(parts, "helm", 0.22, 12, 10, (0, -0.02, 0.96), armor, scale=(0.98, 1.02, 1.04))
     add_cyl(parts, "helm_brim", 0.29, 0.23, 0.07, 12, (0, -0.03, 0.89), trim)
     add_box(parts, "visor", (0.22, 0.14, 0.14), (0, -0.18, 0.87), dark, bevel=0.02)
-    add_box(parts, "crest", (0.06, 0.36, 0.14), (0, -0.01, 1.13), gold, bevel=0.02)
+    add_box(parts, "crest", (0.07, 0.38, 0.16), (0, -0.01, 1.15), gold, bevel=0.02)
+    for sx in [-1, 1]:
+        add_cyl(parts, "horn", 0.055, 0.012, 0.26, 8, (sx * 0.24, -0.04, 1.06), gold, rot=(0.15, sx * 0.55, 0))
 
     # Giant curved kite/tower shield on right arm (+X, -Y)
     add_kite_shield(
         parts, "boss_shield",
-        width=0.60, height=0.76, depth=0.08,
-        pos=(0.38, -0.34, 0.48),
+        width=0.62, height=0.78, depth=0.08,
+        pos=(0.40, -0.35, 0.48),
         rot=(0.05, 0.0, 0.38),
-        fill_col=(0.96, 0.90, 0.90),
-        rim_col=trim,
+        fill_col=(0.96, 0.90, 0.90, 1.0),
+        rim_col=gold,
         boss_col=gold,
     )
 
     # Heavy beveled war-greatsword in left hand (-X, -Y)
-    add_box(parts, "greatsword_blade", (0.08, 0.16, 0.66), (-0.52, -0.32, 0.42), steel, rot=(-0.85, -0.12, 0), bevel=0.018)
-    add_box(parts, "greatsword_guard", (0.28, 0.08, 0.07), (-0.46, -0.16, 0.48), gold, rot=(-0.85, -0.12, 0), bevel=0.015)
+    add_box(parts, "greatsword_blade", (0.10, 0.19, 0.72), (-0.56, -0.34, 0.44), steel, rot=(-0.85, -0.18, 0), bevel=0.018)
+    add_box(parts, "greatsword_guard", (0.32, 0.09, 0.08), (-0.48, -0.16, 0.48), gold, rot=(-0.85, -0.18, 0), bevel=0.015)
 
     export_model(parts, "boss_knight.glb", normalize_height=1.0)
+
+
+# ============================================================================
+# 3B. Three New Distinct Enemy Silhouettes (faces -Y in Blender -> +Z in Three.js)
+# ============================================================================
+def build_enemy_drone():
+    """Hovering Armored Plasma Drone / Laser Walker."""
+    clear_scene()
+    parts = []
+    armor = (1.0, 1.0, 1.0, 1.0)
+    dark = (0.18, 0.20, 0.26, 0.0)
+    steel = (0.78, 0.84, 0.92, 0.0)
+    eye = (0.35, 0.98, 1.0, 0.0)
+
+    # Hovering core chassis + upper cowl
+    add_cyl(parts, "hull", 0.30, 0.22, 0.28, 10, (0, 0, 0.56), armor)
+    add_sphere(parts, "dome", 0.24, 10, 8, (0, 0, 0.70), dark, scale=(1.0, 1.0, 0.65))
+    add_sphere(parts, "eye", 0.13, 8, 6, (0, -0.24, 0.58), eye, scale=(1.1, 0.7, 0.9))
+    # Swept wing fins & twin forward plasma cannons
+    for sx in [-1, 1]:
+        add_box(parts, "wing", (0.36, 0.28, 0.07), (sx * 0.42, 0.04, 0.62), armor, rot=(0.12, sx * -0.28, sx * 0.15), bevel=0.015)
+        add_cyl(parts, "cannon", 0.05, 0.04, 0.42, 8, (sx * 0.30, -0.24, 0.46), steel, rot=(math.pi * 0.5, 0, 0))
+    # Lower hover thruster ring
+    add_cyl(parts, "thruster", 0.16, 0.10, 0.18, 8, (0, 0, 0.32), dark)
+    add_cyl(parts, "glow", 0.11, 0.08, 0.05, 8, (0, 0, 0.22), eye)
+    export_model(parts, "enemy_drone.glb", normalize_height=1.0)
+
+
+def build_enemy_pod():
+    """Organic-Tech Mitosis Splitter Pod."""
+    clear_scene()
+    parts = []
+    armor = (1.0, 1.0, 1.0, 1.0)
+    dark = (0.20, 0.14, 0.26, 0.0)
+    glow = (0.95, 0.45, 1.0, 0.0)
+
+    # Faceted hex-pod body + twin pulsing mitosis sacs + armored carapace ribs
+    add_sphere(parts, "core", 0.34, 8, 6, (0, 0, 0.46), armor, scale=(1.05, 1.05, 1.12))
+    for sx in [-1, 1]:
+        add_sphere(parts, "sac", 0.20, 8, 6, (sx * 0.28, -0.06, 0.56), glow, scale=(0.95, 0.95, 1.05))
+    add_cyl(parts, "base", 0.28, 0.34, 0.22, 6, (0, 0, 0.16), dark)
+    for i in range(4):
+        a = (i / 4) * math.pi * 2 + 0.4
+        add_box(parts, f"spine_{i}", (0.09, 0.09, 0.26), (math.cos(a) * 0.22, math.sin(a) * 0.22, 0.84), dark, rot=(math.sin(a) * 0.3, -math.cos(a) * 0.3, 0), bevel=0.012)
+    export_model(parts, "enemy_pod.glb", normalize_height=1.0)
+
+
+def build_enemy_summoner():
+    """Towering Horned Necro Core Obelisk-Mage."""
+    clear_scene()
+    parts = []
+    armor = (1.0, 1.0, 1.0, 1.0)
+    dark = (0.16, 0.12, 0.22, 0.0)
+    gold = (0.96, 0.78, 0.30, 0.0)
+    crystal = (0.85, 0.42, 1.0, 0.0)
+
+    # Tall tapered obelisk robe + armored shoulders + floating crown crystal
+    add_cyl(parts, "robe", 0.30, 0.18, 0.62, 6, (0, 0, 0.32), armor)
+    add_box(parts, "mantle", (0.58, 0.26, 0.20), (0, 0, 0.64), dark, bevel=0.03)
+    for sx in [-1, 1]:
+        add_box(parts, "horn_fin", (0.10, 0.14, 0.40), (sx * 0.32, 0, 0.84), gold, rot=(0, sx * -0.25, 0), bevel=0.015)
+    add_sphere(parts, "crown_orb", 0.16, 8, 6, (0, 0, 0.92), crystal, scale=(0.9, 0.9, 1.35))
+    # Orbiting rune collar
+    add_cyl(parts, "rune_ring", 0.38, 0.38, 0.045, 8, (0, 0, 0.72), gold)
+    export_model(parts, "enemy_summoner.glb", normalize_height=1.0)
+
+
+def build_enemy_colossus():
+    """Portal-Height Siege Colossus Titan (faces -Y in Blender -> +Z in Three.js)."""
+    clear_scene()
+    parts = []
+    armor = (1.0, 1.0, 1.0, 1.0)
+    obsidian = (0.14, 0.13, 0.17, 0.0)
+    iron = (0.34, 0.36, 0.42, 0.0)
+    steel = (0.88, 0.92, 0.96, 0.0)
+    gold = (0.98, 0.80, 0.28, 0.0)
+    molten = (1.0, 0.34, 0.08, 0.0)
+
+    # Massive hydraulic titan legs, spiked shin greaves & heavy war-boots
+    for sx, sy, rx in [(-0.20, -0.05, -0.14), (0.20, 0.05, 0.14)]:
+        add_box(parts, "foot", (0.24, 0.34, 0.11), (sx, sy - 0.04, 0.055), obsidian, bevel=0.025)
+        add_box(parts, "toe_plate", (0.20, 0.12, 0.08), (sx, sy - 0.20, 0.04), gold, bevel=0.015)
+        add_cyl(parts, "shin", 0.13, 0.15, 0.34, 8, (sx, sy, 0.24), armor, rot=(rx, 0, 0))
+        add_box(parts, "knee_guard", (0.18, 0.14, 0.16), (sx, sy - 0.13, 0.34), gold, bevel=0.02)
+        add_cyl(parts, "thigh", 0.14, 0.17, 0.24, 8, (sx, sy, 0.44), obsidian)
+
+    # Armored pelvis + towering furnace-core ribcage torso
+    add_box(parts, "pelvis", (0.58, 0.36, 0.14), (0, 0, 0.50), obsidian, bevel=0.025)
+    add_box(parts, "buckle", (0.16, 0.10, 0.12), (0, -0.19, 0.50), gold, bevel=0.015)
+    add_cyl(parts, "torso", 0.30, 0.42, 0.44, 8, (0, 0, 0.72), armor)
+    add_box(parts, "chest_fortress", (0.64, 0.28, 0.34), (0, -0.16, 0.76), obsidian, bevel=0.035)
+    # Glowing molten furnace reactor core in chest
+    add_sphere(parts, "furnace_core", 0.16, 10, 8, (0, -0.28, 0.76), molten, scale=(1.1, 0.65, 1.1))
+    add_cyl(parts, "furnace_ring", 0.20, 0.20, 0.05, 8, (0, -0.28, 0.76), gold, rot=(math.pi * 0.5, 0, 0))
+
+    # Towering cathedral shoulder pauldrons + back exhaust chimneys + curved war-horns
+    for sx in [-1, 1]:
+        add_box(parts, "pauldron", (0.34, 0.36, 0.28), (sx * 0.50, -0.02, 0.88), armor, rot=(0, sx * 0.22, 0), bevel=0.04)
+        add_box(parts, "pauldron_trim", (0.36, 0.38, 0.06), (sx * 0.52, -0.02, 0.78), gold, rot=(0, sx * 0.22, 0), bevel=0.015)
+        add_cyl(parts, "chimney", 0.065, 0.05, 0.28, 6, (sx * 0.32, 0.22, 1.04), iron, rot=(0.2, sx * 0.18, 0))
+        add_cyl(parts, "chimney_glow", 0.048, 0.048, 0.05, 6, (sx * 0.35, 0.25, 1.18), molten)
+        add_cyl(parts, "shoulder_horn", 0.065, 0.012, 0.30, 8, (sx * 0.62, -0.06, 1.06), gold, rot=(-0.2, sx * 0.55, 0))
+        add_cyl(parts, "arm", 0.11, 0.12, 0.36, 8, (sx * 0.52, -0.10, 0.60), obsidian, rot=(-0.35, 0, sx * 0.12))
+
+    # Crowned Titan War-Helm with blazing molten visor slit & spiked iron crown
+    add_box(parts, "head", (0.28, 0.30, 0.26), (0, -0.04, 1.06), obsidian, bevel=0.03)
+    add_box(parts, "visor_glow", (0.22, 0.08, 0.065), (0, -0.18, 1.06), molten, bevel=0.01)
+    for i in range(-1, 2):
+        add_cyl(parts, f"crown_{i}", 0.045, 0.008, 0.20, 6, (i * 0.11, -0.04, 1.26), gold, rot=(0, i * 0.22, 0))
+
+    # Giant Siege Cleaver / War-Hammer in left hand (-X, -Y)
+    add_cyl(parts, "haft", 0.045, 0.045, 0.92, 8, (-0.64, -0.34, 0.52), iron, rot=(-0.75, -0.15, 0))
+    add_box(parts, "hammer_head", (0.22, 0.38, 0.28), (-0.70, -0.58, 0.30), steel, rot=(-0.75, -0.15, 0), bevel=0.025)
+    add_box(parts, "hammer_glow", (0.24, 0.10, 0.20), (-0.70, -0.62, 0.28), molten, rot=(-0.75, -0.15, 0), bevel=0.01)
+
+    # Colossal Iron Fortress Shield on right arm (+X, -Y)
+    add_kite_shield(
+        parts, "titan_shield",
+        width=0.68, height=0.88, depth=0.10,
+        pos=(0.48, -0.38, 0.56),
+        rot=(0.05, 0.0, 0.38),
+        fill_col=(0.24, 0.22, 0.28, 0.0),
+        rim_col=gold,
+        boss_col=molten,
+    )
+
+    export_model(parts, "enemy_colossus.glb", normalize_height=1.0)
 
 
 # ============================================================================
@@ -519,6 +675,10 @@ if __name__ == "__main__":
     build_trooper()
     build_knight()
     build_boss_knight()
+    build_enemy_drone()
+    build_enemy_pod()
+    build_enemy_summoner()
+    build_enemy_colossus()
     build_wep_rifle()
     build_wep_machinegun()
     build_wep_shotgun()
@@ -526,4 +686,4 @@ if __name__ == "__main__":
     build_wep_rocket()
     build_wep_laser()
     build_proj_rocket()
-    print("All 10 Blender GLB models generated successfully!")
+    print("All 13 Blender GLB models generated successfully!")

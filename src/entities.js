@@ -27,7 +27,7 @@ export class Squad {
     this.y = 690;
     this.vx = 0;
     this.vy = 0;
-    this.count = 5;
+    this.count = 8;
     this.figures = [];
     this.fireCd = 0;
     this.gunMult = 1;
@@ -319,14 +319,57 @@ export class Enemy {
     const nx = dx / d;
     const ny = dy / d;
 
-    // Fast entry into arena from spawn fog
-    if (this.y < -25) {
-      this.y += Math.max(this.speed * freezeMult, 120) * dt;
+    // Brisk entry from deep horizon fog (-1040 -> -250); Colossus lumbers out slowly!
+    if (this.y < -250 && this.kind !== 'colossus') {
+      this.y += Math.max(this.speed * freezeMult, 210) * dt;
+      this.x = clamp(this.x, 22, DIVIDER_X - DIVIDER_HALF_W - this.radius);
       return true;
     }
 
     // Special enemy behaviors
-    if (this.kind === 'brute') {
+    if (this.kind === 'colossus') {
+      if (this.salvoPause > 0) {
+        // Halted in place while launching a dodgeable missile barrage
+        this.salvoPause -= dt * freezeMult;
+        this.salvoCd = (this.salvoCd || 0) - dt * freezeMult;
+        if (this.salvoShots > 0 && this.salvoCd <= 0) {
+          this.salvoShots--;
+          this.salvoCd = 0.42;
+          // 1 aimed dodgeable impact circle + 1 flanking missile shot
+          const hx = clamp(sq.x + rand(-48, 48), 44, W - 44);
+          const hy = clamp(sq.y + rand(-36, 36), VIEW_H * 0.42, VIEW_H - 64);
+          game.addCircleHazard(hx, hy, 74, 1.25, this.dmg * 1.15, false, 0.07, 'Colossus missiles');
+          const mDx = hx - this.x;
+          const mDy = hy - this.y;
+          const mDist = Math.hypot(mDx, mDy) || 1;
+          game.spawnEnemyBullet(
+            this.x + (this.salvoShots % 2 === 0 ? -52 : 52),
+            this.y,
+            (mDx / mDist) * 280,
+            (mDy / mDist) * 280,
+            this.dmg * 0.9,
+            [1.0, 0.42, 0.14],
+            12,
+            0.03,
+            'Colossus missiles'
+          );
+          game.spawnGlowParticle(this.x, this.y, 190, 42, [1.0, 0.48, 0.14], 0.22);
+        }
+      } else if (this.y > -780 && this.atkCd <= 0) {
+        // Pause march & telegraph missile salvo!
+        this.salvoPause = 1.65;
+        this.salvoShots = 3;
+        this.salvoCd = 0.25;
+        this.atkCd = 5.4;
+        this.flash = 0.16;
+        game.addFloatText(this.x, this.y, 265, '⚠ COLOSSUS SALVO!', '#ff7b2e', 18);
+      } else {
+        // Glacial, monumental march down the track
+        const stepSpd = this.y < -600 ? Math.max(this.speed, 22) : this.speed;
+        this.x += nx * stepSpd * freezeMult * dt;
+        this.y += ny * stepSpd * freezeMult * dt;
+      }
+    } else if (this.kind === 'brute') {
       if (this.chargeTimer > 0) {
         this.chargeTimer -= dt;
         this.x += this.chargeDirX * this.speed * 3.5 * freezeMult * dt;
@@ -433,6 +476,16 @@ export class Enemy {
       rot, r, g, b, a, em,
       0, sway
     );
+
+    // Siege Colossus visual states: Rift Shield while emerging from portal + molten core flare as armor breaks
+    if (this.def.colossus) {
+      if (this.y < -820) {
+        renderer.pushRing(this.x, this.y, 92 + Math.sin(game.time * 8) * 6, 0.78, 0.34, 1.0, 0.85 * a);
+      } else if ((this.breakStage || 0) > 0) {
+        const pulse = 0.6 + 0.4 * Math.sin(game.time * (5 + this.breakStage * 2));
+        renderer.pushGlow(this.x, this.y + 34, this.scaleY * 0.62, (36 + this.breakStage * 16) * pulse, 1.0, 0.36, 0.08, 0.75 * a);
+      }
+    }
   }
 }
 
@@ -837,7 +890,7 @@ class GateSlot {
     if (this.charge >= this.chargeReq) {
       this.charge -= this.chargeReq;
       this.tier++;
-      this.chargeReq *= 1.75;
+      this.chargeReq *= 2.15;
       if (this.tier % 3 === 0 && this.rar < Math.min(RARITIES.length - 1, this.baseRar + 2)) {
         this.rar++;
         this._syncSub();
@@ -892,7 +945,7 @@ export class GatePair {
       def = weightedPick(chosenPool, (t) => t.w);
     }
     const rar = rollRarity(wave, minRar, game.stats.luck);
-    const req = Math.max(260, game.estimateDps() * 4 * 2.4);
+    const req = Math.max(520, game.estimateDps() * 4 * 4.0);
 
     this.slot = new GateSlot(def, rar, wave, game.stats.gateStartTier);
     this.slot.chargeReq = req;
@@ -1041,27 +1094,28 @@ export class Pickup {
     this.val = val;
     this.pwIdx = pwIdx;
     this.life = 14;
+    this.age = 0;
   }
   update(dt, game) {
     this.life -= dt;
+    this.age += dt;
     if (this.life <= 0) return false;
     const sq = game.squad;
     const dx = sq.x - this.x;
     const dy = sq.y - this.y;
     const d2 = dx * dx + dy * dy;
-    const autoPull = this.kind === 'power' || game.vacuum;
-    const pullR = autoPull ? 9999 : 145;
 
-    if (d2 < pullR * pullR) {
+    // Snappy 0.10s drop pop, then all coins & powerups zip rapidly into the squad
+    if (this.age > 0.10 || this.kind === 'power' || d2 < 200 * 200) {
       const d = Math.sqrt(d2) || 1;
-      const spd = this.kind === 'power' ? 860 : game.vacuum ? 720 : 420;
+      const spd = this.kind === 'power' ? 1350 : Math.min(1650, 850 + this.age * 1100);
       this.x += (dx / d) * spd * dt;
       this.y += (dy / d) * spd * dt;
     } else {
-      this.y += 45 * dt;
+      this.y += 20 * dt;
     }
 
-    if (d2 < 900) {
+    if (d2 < 1024) {
       game.collectPickup(this);
       return false;
     }

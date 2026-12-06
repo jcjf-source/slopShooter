@@ -223,19 +223,30 @@ export class UIOverlay {
       ctx.restore();
     }
 
-    // Elite / Tank / Pylon HP bars
+    // Elite / Tank / Colossus HP bars
     for (const e of game.enemies) {
-      if (!e.elite && e.kind !== 'tank' && e.kind !== 'summoner') continue;
-      if (e.y < -360) continue;
-      const p = r.project(e.x, e.y, e.scaleY + 14);
+      const isCol = !!(e.def && e.def.colossus);
+      if (!isCol && !e.elite && e.kind !== 'tank' && e.kind !== 'summoner') continue;
+      if (e.y < (isCol ? -980 : -360)) continue;
+      const p = r.project(e.x, e.y, e.scaleY + (isCol ? 18 : 14));
       if (!p.visible) continue;
-      const w = clamp(44 * p.s, 22, 64);
+      const w = isCol ? clamp(96 * p.s, 54, 124) : clamp(44 * p.s, 22, 64);
+      const h = isCol ? 8 : 4;
       const frac = clamp(e.hp / e.maxHp, 0, 1);
-      ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillRect(p.x - w * 0.5, p.y, w, 4);
-      ctx.fillStyle = e.elite ? '#ff3868' : '#ff952b';
-      ctx.fillRect(p.x - w * 0.5, p.y, w * frac, 4);
-      if (e.chargeTelegraph > 0) {
+      ctx.fillStyle = 'rgba(0,0,0,0.82)';
+      ctx.fillRect(p.x - w * 0.5 - (isCol ? 1 : 0), p.y - (isCol ? 1 : 0), w + (isCol ? 2 : 0), h + (isCol ? 2 : 0));
+      ctx.fillStyle = isCol ? '#ff4d2e' : e.elite ? '#ff3868' : '#ff952b';
+      ctx.fillRect(p.x - w * 0.5, p.y, w * frac, h);
+      if (isCol) {
+        const shielded = e.y < -820;
+        ctx.strokeStyle = shielded ? '#d066ff' : '#ffe37a';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(p.x - w * 0.5 - 1, p.y - 1, w + 2, h + 2);
+        ctx.fillStyle = shielded ? '#e5b8ff' : '#ffe37a';
+        ctx.font = '900 11px system-ui,sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(shielded ? `COLOSSUS · RIFT SHIELD` : `COLOSSUS · ${fmtNum(Math.max(0, e.hp))}`, p.x, p.y - 5);
+      } else if (e.chargeTelegraph > 0) {
         ctx.fillStyle = '#ffd23f';
         ctx.font = '900 16px system-ui,sans-serif';
         ctx.textAlign = 'center';

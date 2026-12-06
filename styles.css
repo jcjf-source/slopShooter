@@ -788,3 +788,10 @@ canvas {
   .overlay h1 { font-size: clamp(28px, 7vh, 48px); }
   .panel { display: none; }
 }
+
+.btn.danger {
+  background: linear-gradient(180deg, #ff5c72, #b8142c);
+  color: #fffaf0;
+  border-color: #ff94a3;
+  box-shadow: 0 4px 0 #4d0814;
+}

@@ -627,6 +627,7 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btnShopBack').onclick = () => ui.closeShop();
   document.getElementById('btnResume').onclick = () => { game.state = 'playing'; ui.syncOverlays(); };
   document.getElementById('btnRestart1').onclick = () => game.startRun(game.selectedSector);
+  document.getElementById('btnMenu1').onclick = () => { game.state = 'menu'; game._resetRuntime(); ui.syncOverlays(); };
   document.getElementById('btnRestart2').onclick = () => game.startRun(game.selectedSector);
   document.getElementById('btnMenu2').onclick = () => { game.state = 'menu'; ui.syncOverlays(); };
 
@@ -703,6 +704,17 @@ window.addEventListener('DOMContentLoaded', () => {
     } catch {
       alert('Invalid save code.');
     }
+  };
+
+  document.getElementById('btnResetSave').onclick = () => {
+    if (!confirm('Reset ALL save data? This wipes Medals, Armory Upgrades, Ascension Cores, Sectors & Achievements.')) return;
+    try { localStorage.removeItem('squadSurgeV2'); } catch {}
+    game.save = game.loadSave();
+    game.selectedSector = 1;
+    game.writeSave();
+    ui.renderShop();
+    ui.renderMenu();
+    ui.toast('SAVE RESET', 'All progress wiped', 'Starting fresh from Lv 1');
   };
 
   // Main Animation Loop (skip redundant 3D + shadow renders while modal/pause is open; throttle menu)
