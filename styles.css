@@ -688,56 +688,48 @@ canvas {
 .saveRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 16px; padding-top: 10px; border-top: 2px solid rgba(166, 189, 217, 0.12); }
 .saveRow .btn { margin: 0; }
 
-/* ---------- PHONES (portrait + landscape): ultra-slim top HUD strip & 1-row action bar ---------- */
-@media (max-width: 600px), (max-height: 500px) {
+/* ---------- MOBILE / TOUCH / COMPACT VIEWPORTS: ultra-slim ~42px top HUD strip & 1-row action bar ---------- */
+@media (max-width: 900px), (max-height: 540px), (pointer: coarse) {
   #hud {
-    top: calc(6px + env(safe-area-inset-top));
-    left: calc(6px + env(safe-area-inset-left));
-    right: calc(112px + env(safe-area-inset-right));
-    width: auto; max-width: 360px;
-    padding: 4px 7px 5px; gap: 3px;
-    border-width: 1.5px; border-top-width: 3px; border-radius: 10px;
+    top: calc(5px + env(safe-area-inset-top));
+    left: calc(5px + env(safe-area-inset-left));
+    right: calc(108px + env(safe-area-inset-right));
+    width: auto; max-width: 440px;
+    padding: 4px 7px;
+    border-width: 1.5px; border-top-width: 3px; border-radius: 9px;
     box-shadow: 0 2px 0 #0b111d;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: auto auto;
-    align-items: center;
-    column-gap: 6px;
-    row-gap: 3px;
-    background: rgba(18, 28, 46, 0.86);
+    display: flex; flex-direction: row; flex-wrap: wrap;
+    align-items: center; gap: 3px 6px;
+    background: rgba(14, 22, 38, 0.76);
   }
   #hBiome, .hudWeaponTop, .hudWeaponMods, #buildStats,
   .hudHeader .hudLbl, .hudMetric:nth-child(1), .hudMetric:nth-child(3),
   .hudMetric .hudLbl, .hudXpRow .hudLbl { display: none !important; }
 
   .hudHeader {
-    display: contents;
+    display: flex; align-items: center; gap: 5px;
+    padding: 0; border: none; flex: 0 0 auto;
   }
-  .hudWaveBlock {
-    grid-column: 1; grid-row: 1;
-    display: flex; align-items: baseline;
-  }
+  .hudWaveBlock { flex: 0 0 auto; }
   .hudWaveVal {
-    font-size: 14px; margin-top: 0; line-height: 1; white-space: nowrap;
+    font-size: 13px; margin-top: 0; line-height: 1; white-space: nowrap;
   }
   .hudSquadBlock {
-    grid-column: 3; grid-row: 1;
-    min-width: 0; padding: 2px 6px;
-    border-width: 1.5px; border-left-width: 3px; border-radius: 6px;
+    min-width: 0; padding: 1px 5px;
+    border-width: 1px; border-left-width: 3px; border-radius: 5px;
     flex-direction: row; align-items: center;
   }
-  .hudSquadVal { font-size: 13px; margin-top: 0; line-height: 1; white-space: nowrap; }
+  .hudSquadVal { font-size: 12px; margin-top: 0; line-height: 1; white-space: nowrap; }
 
   .hudWeapon {
-    grid-column: 2; grid-row: 1;
-    padding: 2px 6px; border-width: 1.5px; border-left-width: 3px; border-radius: 6px;
-    box-shadow: none; min-width: 0;
+    flex: 1 1 56px; min-width: 0;
+    padding: 1px 5px; border-width: 1px; border-left-width: 3px; border-radius: 5px;
+    box-shadow: none;
   }
-  .hudWeaponName { font-size: 11.5px; line-height: 1.1; }
+  .hudWeaponName { font-size: 11px; line-height: 1.15; }
 
   .hudMetrics {
-    grid-column: 1; grid-row: 2;
-    display: flex; gap: 0;
+    flex: 0 0 auto; display: flex; gap: 0;
   }
   .hudMetric {
     padding: 0; border: none; background: transparent; box-shadow: none;
@@ -746,28 +738,28 @@ canvas {
   .hudMetric:nth-child(2) .hudMetricVal::before { content: '🪙'; font-size: 9.5px; margin-right: 2px; }
 
   .hudXpRow {
-    grid-column: 2 / 4; grid-row: 2;
+    flex: 1 0 100%;
     padding: 0; border: none; background: transparent;
     display: flex; align-items: center; gap: 5px;
   }
   .hudXpTop { margin-bottom: 0; flex: none; }
-  .hudLvVal { font-size: 10.5px; white-space: nowrap; }
-  .xp { flex: 1; height: 6px; border-width: 1px; }
+  .hudLvVal { font-size: 10px; white-space: nowrap; }
+  .xp { flex: 1; height: 5px; border-width: 1px; }
 
-  #topBtns { top: calc(6px + env(safe-area-inset-top)); right: calc(6px + env(safe-area-inset-right)); gap: 4px; }
-  #topBtns button { width: 32px; height: 32px; font-size: 14px; border-radius: 8px; border-width: 1.5px; box-shadow: 0 2px 0 #0b111d; }
-  #bossBar { top: calc(56px + env(safe-area-inset-top)); width: min(300px, 84vw); }
+  #topBtns { top: calc(5px + env(safe-area-inset-top)); right: calc(5px + env(safe-area-inset-right)); gap: 4px; }
+  #topBtns button { width: 31px; height: 31px; font-size: 13px; border-radius: 8px; border-width: 1.5px; box-shadow: 0 2px 0 #0b111d; }
+  #bossBar { top: calc(52px + env(safe-area-inset-top)); width: min(300px, 84vw); }
   #bossName { font-size: 11px; padding: 2px 10px; border-width: 1.5px; }
-  #bossTrack { height: 14px; border-width: 2px; border-radius: 7px; box-shadow: 0 2px 0 #0b111d; }
+  #bossTrack { height: 13px; border-width: 2px; border-radius: 7px; box-shadow: 0 2px 0 #0b111d; }
   #bossBarMeta { font-size: 10px; margin-top: 2px; }
-  #powers { top: calc(56px + env(safe-area-inset-top)); gap: 4px; }
+  #powers { top: calc(52px + env(safe-area-inset-top)); gap: 4px; }
   .chip { padding: 3px 8px; font-size: 10px; border-width: 1.5px; }
-  #combo { top: calc(44px + env(safe-area-inset-top)); right: 8px; font-size: 18px; letter-spacing: 1px; }
-  #combo small { font-size: 9.5px; letter-spacing: 0.6px; }
+  #combo { top: calc(40px + env(safe-area-inset-top)); right: 8px; font-size: 17px; letter-spacing: 1px; }
+  #combo small { font-size: 9px; letter-spacing: 0.6px; }
   #banner { padding: 0 10px; }
   #banner h2 { letter-spacing: 2px; }
   #banner p { letter-spacing: 1.5px; }
-  #toasts { right: 8px; left: auto; bottom: 58px; max-width: calc(100% - 16px); }
+  #toasts { right: 8px; left: auto; bottom: 56px; max-width: calc(100% - 16px); }
   .toast { min-width: 0; max-width: 220px; padding: 5px 9px; }
   .toast .tn { font-size: 12px; }
 
@@ -807,7 +799,7 @@ canvas {
   .draftActions { margin-top: 8px; }
 }
 /* Landscape phones: keep single 5-button row centered at bottom */
-@media (max-height: 500px) and (orientation: landscape) {
+@media (max-height: 540px) and (orientation: landscape) {
   #actionBar {
     left: 50%; right: auto; transform: translateX(-50%);
     width: min(520px, 92vw);

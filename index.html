@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>Slop Shooter — 3D Endless Horde Defense</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <script type="importmap">
@@ -14,7 +17,23 @@
     }
   </script>
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=2026.12.06.2">
+  <script>
+    (function () {
+      var APP_VER = '2026.12.06.2';
+      if (location.protocol === 'file:') return;
+      fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !d.v || d.v === APP_VER) return;
+          var url = new URL(location.href);
+          if (url.searchParams.get('v') === d.v) return;
+          url.searchParams.set('v', d.v);
+          location.replace(url.toString());
+        })
+        .catch(function () {});
+    })();
+  </script>
 </head>
 <body>
   <canvas id="glCanvas"></canvas>
@@ -207,6 +226,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js"></script>
+  <script type="module" src="./src/main.js?v=2026.12.06.2"></script>
 </body>
 </html>

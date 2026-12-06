@@ -349,7 +349,7 @@ export class UIOverlay {
   }
 
   _drawRadar(ctx, game) {
-    const compact = this.w <= 600 || this.h <= 500;
+    const compact = this.w <= 900 || this.h <= 540;
     const rw = compact ? 58 : 82, rh = compact ? 84 : 116;
     const rx = this.w - rw - (compact ? 8 : 12);
     let bottom = this.h - (compact ? 10 : 14);
