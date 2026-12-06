@@ -4,6 +4,12 @@ import { TIERS, WEAPONS, WEAPON_MAP, RARITIES, weaponPerks, ENEMY_TYPES, BOSS_TY
 export const MAX_ARMY = 1e12;
 export const MAX_GUNS = 52;
 export const SOLDIER_HP = 30;
+export const MAX_HIT_SHARE = 0.25;
+
+// Armor with diminishing returns: 10 armor = 62% taken, 30 = 36%, floor 25%
+export function armorTaken(armor) {
+  return Math.max(0.25, 100 / (100 + 6 * Math.max(0, armor)));
+}
 
 export function fogAlpha(y) {
   if (y >= FOG_CLEAR) return 1;
@@ -97,34 +103,48 @@ export class Squad {
     }
   }
 
-  takeDamage(dmg, area = false, game = null) {
-    if (this.dashTimer > 0 || (game && game.powers.shield > 0)) return;
-    const armorMult = Math.pow(0.86, game ? game.stats.armor : 0);
+  // pct: share of the whole squad this hit removes (scaled by armor, capped at 25% per hit),
+  // so a huge blob can no longer shrug off telegraphed attacks. source feeds the "Killed by" breakdown.
+  takeDamage(dmg, area = false, game = null, pct = 0, source = 'Enemy fire') {
+    if (this.dashTimer > 0 || (game && (game.powers.shield > 0 || game.lastStand > 0))) return;
+    const armorMult = armorTaken(game ? game.stats.armor : 0);
     const finalDmg = dmg * armorMult;
     this.hurtFlash = 0.2;
+    const before = this.count;
 
     if (this.figures.length === 0) {
       this.count = 0;
-      return;
+    } else {
+      // Pick a figure (front or random)
+      const idx = Math.floor(Math.random() * Math.min(this.figures.length, 10));
+      const f = this.figures[idx];
+      if (f.tier === 0 && f.w === 1) {
+        f.hp -= finalDmg;
+        if (f.hp <= 0) {
+          this.lose(1);
+        }
+      } else {
+        const mult = area ? Math.min(8, Math.sqrt(f.w) * 1.6) : 1;
+        f.wound += finalDmg * mult;
+        const lost = Math.floor(f.wound / SOLDIER_HP);
+        if (lost > 0) {
+          f.wound -= lost * SOLDIER_HP;
+          this.lose(Math.min(this.count, lost));
+        }
+      }
+
+      // Proportional losses: expected loss = count * pct * armor, rounded stochastically
+      if (pct > 0 && this.count > 0) {
+        const expected = Math.min(before * MAX_HIT_SHARE, before * pct * armorMult);
+        let n = Math.floor(expected);
+        if (Math.random() < expected - n) n++;
+        const already = before - this.count;
+        if (n > already) this.lose(Math.min(this.count, n - already));
+      }
     }
 
-    // Pick a figure (front or random)
-    const idx = Math.floor(Math.random() * Math.min(this.figures.length, 10));
-    const f = this.figures[idx];
-    if (f.tier === 0 && f.w === 1) {
-      f.hp -= finalDmg;
-      if (f.hp <= 0) {
-        this.lose(1);
-      }
-    } else {
-      const mult = area ? Math.min(8, Math.sqrt(f.w) * 1.6) : 1;
-      f.wound += finalDmg * mult;
-      const lost = Math.floor(f.wound / SOLDIER_HP);
-      if (lost > 0) {
-        f.wound -= lost * SOLDIER_HP;
-        this.lose(Math.min(this.count, lost));
-      }
-    }
+    const lostTotal = before - this.count;
+    if (lostTotal > 0 && game && game.onSquadLoss) game.onSquadLoss(lostTotal, source);
   }
 
   update(dt, axis, game) {
@@ -333,7 +353,7 @@ export class Enemy {
         this.x += Math.sin(game.time * 2.2 + this.phase) * 32 * freezeMult * dt;
         if (this.atkCd <= 0) {
           this.atkCd = 1.9 / Math.max(0.4, freezeMult);
-          game.spawnEnemyBullet(this.x, this.y, nx * 270, ny * 270, this.dmg, [0.75, 0.35, 1.0], 7);
+          game.spawnEnemyBullet(this.x, this.y, nx * 270, ny * 270, this.dmg, [0.75, 0.35, 1.0], 7, 0.005, 'Shooter bullets');
         }
       }
     } else if (this.kind === 'sniper') {
@@ -377,7 +397,8 @@ export class Enemy {
     const hitR = this.radius + 24;
     if (d < hitR && this.atkCd <= 0) {
       this.atkCd = 0.68;
-      sq.takeDamage(this.dmg, this.kind === 'brute', game);
+      const brute = this.kind === 'brute';
+      sq.takeDamage(this.dmg, brute, game, brute ? 0.03 : 0.005, brute ? 'Brute charge' : 'Melee swarm');
       game.audio.hurt();
     }
 
@@ -434,7 +455,8 @@ export class Boss {
     this.affix = wave >= 30 ? pick(BOSS_AFFIXES) : null;
     const hpMult = this.affix ? this.affix.hpMult : 1;
     const realDps = Math.max(120, game.estimateDps() * 4);
-    const minSeconds = this.mega ? 13 : 8.5;
+    // Bosses are sized to survive long enough to show their attacks: 12.5s for the first boss, rising to 20s by wave 20
+    const minSeconds = this.mega ? 35 : Math.min(20, 10 + num * 2.5);
     this.maxHp = Math.max(3000 * game.diff.hp * (this.mega ? 1.75 : 1), realDps * minSeconds) * hpMult;
     this.hp = this.maxHp;
 
@@ -488,11 +510,11 @@ export class Boss {
     game.addShake(16);
     game.spawnRing(this.x, this.y, 180, this.def.color, 0.9);
     game.addFloatText(this.x, this.y, 85, `PHASE ${p}!`, '#ffd23f', 24);
-    game.enemyBullets.length = 0;
-    // Phase 3 enraged burst
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
-      game.spawnEnemyBullet(this.x, this.y, Math.cos(a) * 230, Math.sin(a) * 230, this.dmg * 0.9, this.def.color, 8);
+    // Enraged burst (bullets already in flight stay: no free screen clear)
+    const burst = p >= 3 ? 32 : 16;
+    for (let i = 0; i < burst; i++) {
+      const a = (i / burst) * Math.PI * 2;
+      game.spawnEnemyBullet(this.x, this.y, Math.cos(a) * 230, Math.sin(a) * 230, this.dmg * 0.9, this.def.color, 8, 0.01, 'Boss bullets');
     }
   }
 
@@ -534,7 +556,7 @@ export class Boss {
       const t = clamp(((sq.x - this.x) * ux + (sq.y - this.y) * uy) / (ux * ux + uy * uy), 0, 1);
       const px = this.x + ux * t, py = this.y + uy * t;
       if (Math.hypot(sq.x - px, sq.y - py) < 28) {
-        sq.takeDamage(this.dmg * 1.6 * dt, true, game);
+        sq.takeDamage(this.dmg * 1.6 * dt, true, game, 0.06 * dt, 'Boss laser');
       }
     }
 
@@ -564,7 +586,7 @@ export class Boss {
       this.x += (dx / d) * 520 * freeze * dt;
       this.y += (dy / d) * 520 * freeze * dt;
       if (Math.hypot(game.squad.x - this.x, game.squad.y - this.y) < this.radius + 26) {
-        game.squad.takeDamage(this.dmg * 1.8 * dt * 4, true, game);
+        game.squad.takeDamage(this.dmg * 1.8 * dt * 4, true, game, 0.15 * dt, 'Boss charge');
       }
       if (this.atkTimer <= 0 || d < 20) {
         this.state = 'return';
@@ -604,6 +626,11 @@ export class Boss {
       this.atkCount++;
       this._doAttack(atk, game);
       this.atkTimer = Math.max(0.75, (2.2 - Math.min(0.8, this.num * 0.08)) * cdMult);
+      // Phase 3: layer a second, different attack on top (never a second charge/spiral, which take over the timer)
+      if (this.phase >= 3 && this.state === 'fight') {
+        const combo = this.def.attacks.filter((a) => a !== atk && a !== 'charge' && a !== 'spiral');
+        if (combo.length > 0) this._doAttack(combo[this.atkCount % combo.length], game);
+      }
     }
   }
 
@@ -646,14 +673,14 @@ export class Boss {
         const n = (atk === 'solarRing' ? 18 : 14) + this.phase * 3;
         for (let i = 0; i < n; i++) {
           const a = (i / n) * Math.PI * 2 + this.spiralAng;
-          game.spawnEnemyBullet(this.x, this.y, Math.cos(a) * 240, Math.sin(a) * 240, this.dmg * 0.85, this.def.color, 8);
+          game.spawnEnemyBullet(this.x, this.y, Math.cos(a) * 240, Math.sin(a) * 240, this.dmg * 0.85, this.def.color, 8, 0.01, 'Boss bullets');
         }
         this.spiralAng += 0.35;
         break;
       }
       case 'acid': {
         for (let i = 0; i < 3 + extra; i++) {
-          game.addCircleHazard(rand(60, W - 60), rand(VIEW_H * 0.44, VIEW_H - 80), 84, 1.15, this.dmg, true);
+          game.addCircleHazard(rand(60, W - 60), rand(VIEW_H * 0.44, VIEW_H - 80), 84, 1.15, this.dmg, true, 0.05, 'Acid pools');
         }
         break;
       }
@@ -661,7 +688,7 @@ export class Boss {
         const arms = 4 + this.phase;
         for (let i = 0; i < arms; i++) {
           const a = this.spiralAng + (i / arms) * Math.PI * 2;
-          game.spawnEnemyBullet(this.x, this.y, Math.cos(a) * 260, Math.sin(a) * 260, this.dmg * 0.8, this.def.color, 7);
+          game.spawnEnemyBullet(this.x, this.y, Math.cos(a) * 260, Math.sin(a) * 260, this.dmg * 0.8, this.def.color, 7, 0.01, 'Boss bullets');
         }
         this.spiralAng += 0.55;
         this.atkTimer = 0.45;
@@ -679,19 +706,19 @@ export class Boss {
           const dx = sq.x - this.x + i * 50;
           const dy = sq.y - this.y;
           const d = Math.hypot(dx, dy) || 1;
-          game.spawnEnemyBullet(this.x, this.y, (dx / d) * 320, (dy / d) * 320, this.dmg * 1.1, [1.0, 0.55, 0.2], 10);
+          game.spawnEnemyBullet(this.x, this.y, (dx / d) * 320, (dy / d) * 320, this.dmg * 1.1, [1.0, 0.55, 0.2], 10, 0.03, 'Boss missiles');
         }
         break;
       }
       case 'blinkSlash': {
         this.x = rand(110, W - 110);
         game.spawnRing(this.x, this.y, 90, [0.5, 0.35, 1.0], 0.8);
-        game.addBeamHazard(this.x, this.y, sq.x, sq.y + 80, 0.75, this.dmg * 1.35);
+        game.addBeamHazard(this.x, this.y, sq.x, sq.y + 80, 0.75, this.dmg * 1.35, 0.06, 'Boss blink slash');
         break;
       }
       case 'voidPull':
       case 'vortex': {
-        game.addCircleHazard(sq.x, sq.y, 105, 1.25, this.dmg * 1.5, false);
+        game.addCircleHazard(sq.x, sq.y, 105, 1.25, this.dmg * 1.5, false, 0.08, 'Void pull');
         const dx = this.x - sq.x, dy = this.y - sq.y;
         const d = Math.hypot(dx, dy) || 1;
         sq.x = clamp(sq.x + (dx / d) * 55, 34, W - 34);
@@ -826,14 +853,14 @@ class GateSlot {
     this.claimed = true;
     if (this.weapon) {
       if (game.weaponId === this.weapon) {
-        game.weaponMk += 1 + this.tier;
+        game.weaponMk += 1 + Math.floor(this.tier / 2);
         game.weaponRar = Math.max(game.weaponRar, this.rar);
       } else {
         const oldWeapon = game.weaponId;
         remapStatsForWeapon(game.stats, oldWeapon, this.weapon);
         game.weaponId = this.weapon;
         game.weaponRar = Math.max(game.weaponRar, this.rar);
-        game.weaponMk = Math.max(game.weaponMk + this.tier, 1 + this.tier);
+        game.weaponMk = Math.max(game.weaponMk + Math.floor(this.tier / 2), 1 + Math.floor(this.tier / 2));
         game.freshArsenal = 6.0;
       }
     } else {

@@ -17,7 +17,7 @@ globalThis.localStorage = {
 
 import { Game } from '../src/game.js';
 import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, computeWeaponProfile, getStatSynergy } from '../src/data.js';
-import { Boss, GatePair } from '../src/entities.js';
+import { Boss, GatePair, armorTaken } from '../src/entities.js';
 import { DIVIDER_X, DIVIDER_Y_MAX, clamp, fmtNum, waveScale, weightedPick } from '../src/utils.js';
 
 // ============================================================================
@@ -51,10 +51,12 @@ function parseArgs(argv) {
     seed: 1337,
     fast: false,
     json: false,
+    immortal: false,
   };
   for (const arg of argv) {
     if (arg === '--json') opts.json = true;
     else if (arg === '--fast') opts.fast = true;
+    else if (arg === '--immortal') opts.immortal = true; // deep mode: never die, just check 1..max-wave for overflow
     else if (arg.startsWith('--mode=')) opts.mode = arg.slice(7);
     else if (arg.startsWith('--policy=')) opts.policy = arg.slice(9);
     else if (arg.startsWith('--runs=')) opts.runs = Math.max(1, Number(arg.slice(7)) || 1);
@@ -595,7 +597,7 @@ function collectWarnings(policyGroups, weaponRows) {
 // Ultra-Fast Deep-Wave Macro Simulator (Wave 1 -> 1,000+ in milliseconds!)
 // Uses exact Game, waveScale, ENEMY_TYPES, Boss, GatePair, RARITIES & Build formulas
 // ============================================================================
-function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, lockedWeapon = null } = {}) {
+function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, lockedWeapon = null, immortal = false } = {}) {
   setSeed(seed);
   const { game } = createHeadlessGame();
   game.startRun(1);
@@ -666,9 +668,10 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
     if (ttk > safeWindow) {
       const excessSec = ttk - safeWindow;
       const incomingDmg = excessSec * avgEnemyDmg * (isBoss ? 2.4 : 1.6);
-      const armorMult = Math.pow(0.86, game.stats.armor);
+      const armorMult = armorTaken(game.stats.armor);
       const lostSoldiers = Math.ceil((incomingDmg * armorMult) / 30);
       game.squad.lose(lostSoldiers);
+      if (immortal && game.squad.count <= 0) game.squad.add(1);
       if (game.squad.count <= 0) {
         diedOnWave = w;
         snapshots.push({
@@ -809,6 +812,7 @@ if (opts.mode === 'deep') {
     policy: opts.policy,
     seed: opts.seed,
     maxWave: opts.maxWave,
+    immortal: opts.immortal,
   });
   output.deep = res;
   if (opts.json) {

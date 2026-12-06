@@ -432,6 +432,14 @@ export class AudioFX {
     this._noise({ dur: 0.07, vol: 0.10, freq: 700, freqEnd: 200, type: 'lowpass' });
   }
 
+  // Low double-thump; intensity 0..1 rises as the squad shrinks
+  heartbeat(intensity = 0.5) {
+    if (!this._can('heartbeat', 400)) return;
+    const vol = 0.12 + 0.14 * intensity;
+    this._tone({ type: 'sine', f0: 70, f1: 42, dur: 0.14, vol, lp: 300 });
+    this._tone({ type: 'sine', f0: 62, f1: 38, dur: 0.16, vol: vol * 0.8, lp: 280, delay: 0.17 });
+  }
+
   merge() {
     if (!this._can('merge', 200)) return;
     this._tone({ type: 'triangle', f0: 392, f1: 587.33, dur: 0.18, vol: 0.13, lp: 2400, sendDelay: 0.4 });

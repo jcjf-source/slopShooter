@@ -1,6 +1,14 @@
 import { fmtNum, toRoman } from './utils.js';
 
 // 9 Rarity Tiers (Common -> Singularity)
+// Extra barrel streams cap. Each +1 multi fires 2 more bullets, but total volley damage only
+// grows by MULTI_STEP per level (see multiShotDamage) so multi-shot can't explode DPS.
+export const MAX_MULTI = 6;
+export const MULTI_STEP = 0.6;
+export function multiShotStreams(multi) {
+  return 1 + MULTI_STEP * Math.max(0, multi);
+}
+
 export const RARITIES = [
   { id: 'common', name: 'Common', color: '#eef3fa', rgb: [0.93, 0.95, 0.98], mult: 1.0, width: 1.0, len: 1.0, glow: 0.9 },
   { id: 'uncommon', name: 'Uncommon', color: '#34e070', rgb: [0.20, 0.88, 0.44], mult: 1.25, width: 1.08, len: 1.06, glow: 1.05 },
@@ -380,7 +388,7 @@ export const GATE_TYPES = [
     label: (g, m, t = 0) => `+${Math.round(Math.min(55, 12 * m)) + t * 10}% Damage`,
     apply: (g, m, t = 0) => {
       const pct = (Math.round(Math.min(55, 12 * m)) + t * 10) / 100;
-      g.stats.damage = Math.min(1e120, g.stats.damage * (1 + pct));
+      g.stats.damage = Math.min(1e120, g.stats.damage + (g.stats.baseDamage || 1) * pct);
     },
   },
   {
@@ -388,7 +396,7 @@ export const GATE_TYPES = [
     label: (g, m, t = 0) => `+${Math.round(Math.min(45, 10 * m)) + t * 8}% Fire Rate`,
     apply: (g, m, t = 0) => {
       const pct = (Math.round(Math.min(45, 10 * m)) + t * 8) / 100;
-      g.stats.fireRate = Math.min(1e60, g.stats.fireRate * (1 + pct));
+      g.stats.fireRate = Math.min(1e60, g.stats.fireRate + (g.stats.baseFireRate || 1) * pct);
     },
   },
   {
@@ -420,20 +428,20 @@ export const GATE_TYPES = [
     label: (g, m, t = 0) => `+${Math.min(4, Math.max(1, Math.round(0.9 * m))) + t} Armor`,
     apply: (g, m, t = 0) => {
       const add = Math.min(4, Math.max(1, Math.round(0.9 * m))) + t;
-      g.stats.armor = Math.min(80, g.stats.armor + add);
+      g.stats.armor = Math.min(30, g.stats.armor + add);
     },
   },
   {
     id: 'mk', cat: 'special', w: 10,
-    label: (g, m, t = 0) => `Weapon +${Math.min(4, Math.max(1, Math.round(0.75 * m))) + t} MK`,
+    label: (g, m, t = 0) => `Weapon +${Math.min(2, Math.max(1, Math.round(0.75 * m))) + Math.floor(t / 2)} MK`,
     apply: (g, m, t = 0) => {
-      g.weaponMk += Math.min(4, Math.max(1, Math.round(0.75 * m))) + t;
+      g.weaponMk += Math.min(2, Math.max(1, Math.round(0.75 * m))) + Math.floor(t / 2);
     },
   },
   {
     id: 'triple', cat: 'special', w: 8,
     label: (g, m, t = 0) => (t === 0 && g.stats.multi < 1) ? 'Triple Shot!' : `+${1 + t} Extra Barrel${t > 0 ? 's' : ''}`,
-    apply: (g, m, t = 0) => { g.stats.multi = Math.min(12, g.stats.multi + 1 + t); },
+    apply: (g, m, t = 0) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + 1 + t); },
   },
   {
     id: 'drone', cat: 'special', w: 7,
@@ -455,8 +463,8 @@ export const LEVEL_PERKS = [
   { id: 'homing', name: 'Micro-Missiles', icon: '🚀', color: '#ff7b2e', max: 6, desc: (l) => `Every ${Math.max(2, 6 - l)} volleys launch homing micro-missiles.`, apply: (g) => { g.perks.homing++; } },
   { id: 'vortex', name: 'Singularity Core', icon: '🌀', color: '#c45cff', max: 5, desc: () => `Crits have a chance to pull nearby enemies into a vortex.`, apply: (g) => { g.perks.vortex++; } },
   { id: 'supercrit', name: 'Overcrit Matrix', icon: '💥', color: '#ffd23f', max: 10, desc: () => `+15% Crit Chance & +45% Crit Damage. >100% Crit deals 4×/8×!`, apply: (g) => { g.stats.crit += 0.15; g.stats.critMult += 0.45; } },
-  { id: 'overclock', name: 'Hyper-Barrel', icon: '🔥', color: '#ff3868', max: 10, desc: () => `+24% Fire Rate & +1 Weapon MK level.`, apply: (g) => { g.stats.fireRate *= 1.24; g.weaponMk += 1; } },
-  { id: 'heavy', name: 'Depleted Cores', icon: '🔩', color: '#ff952b', max: 12, desc: () => `+35% Multiplicative Weapon Damage.`, apply: (g) => { g.stats.damage *= 1.35; } },
+  { id: 'overclock', name: 'Hyper-Barrel', icon: '🔥', color: '#ff3868', max: 10, desc: () => `+24% Fire Rate & +1 Weapon MK level.`, apply: (g) => { g.stats.fireRate += (g.stats.baseFireRate || 1) * 0.24; g.weaponMk += 1; } },
+  { id: 'heavy', name: 'Depleted Cores', icon: '🔩', color: '#ff952b', max: 12, desc: () => `+35% Weapon Damage.`, apply: (g) => { g.stats.damage += (g.stats.baseDamage || 1) * 0.35; } },
   { id: 'ricochet', name: 'Ricochet Matrix', icon: '☄️', color: '#38b6ff', max: 5, desc: () => `All projectiles gain +1 bounce to nearby foes.`, apply: (g) => { g.perks.ricochet++; } },
   { id: 'cryo_nova', name: 'Frostbite Aura', icon: '❄️', color: '#60b5ff', max: 5, desc: () => `Periodically freeze nearby enemies & boost damage vs chilled +25%.`, apply: (g) => { g.perks.cryoNova++; } },
   { id: 'execute', name: 'Volatile Kills', icon: '☠️', color: '#ff3b7a', max: 6, desc: () => `Enemies explode on death for AoE damage.`, apply: (g) => { g.perks.explodeDeath++; } },
@@ -466,7 +474,7 @@ export const LEVEL_PERKS = [
   { id: 'boss_slayer', name: 'Titan Bane', icon: '👑', color: '#ffd23f', max: 8, desc: () => `+35% Damage against Elites and Bosses.`, apply: (g) => { g.stats.bossDmg += 0.35; } },
   { id: 'greed', name: 'Quantum Salvage', icon: '🪙', color: '#ffd23f', max: 8, desc: () => `+30% Coins & +25% XP earned from all sources.`, apply: (g) => { g.stats.coinMult *= 1.3; g.stats.xpMult *= 1.25; } },
   { id: 'pierce_all', name: 'Rail Penetration', icon: '💠', color: '#c45cff', max: 5, desc: () => `All weapons gain +2 Pierce & less falloff.`, apply: (g) => { g.perks.pierce += 2; } },
-  { id: 'multishot', name: 'Split Chamber', icon: '🔱', color: '#3ff6ff', max: 6, desc: () => `+1 Extra projectile stream for your entire squad.`, apply: (g) => { g.stats.multi += 1; } },
+  { id: 'multishot', name: 'Split Chamber', icon: '🔱', color: '#3ff6ff', max: 6, desc: () => `+1 Extra projectile stream for your entire squad.`, apply: (g) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + 1); } },
   { id: 'reinforce', name: 'Drop Pod', icon: '🪖', color: '#3dff9a', max: 10, desc: () => `Immediately deploy +25% Squad Soldiers (min +12).`, apply: (g) => { g.squad.add(Math.max(12, Math.round(g.squad.count * 0.25))); } },
   { id: 'burn', name: 'Plasma Burn', icon: '🔥', color: '#ff6a2b', max: 5, desc: () => `Hits ignite enemies for stacking thermal damage over time.`, apply: (g) => { g.perks.burn++; } },
   { id: 'armor_up', name: 'Reactive Plating', icon: '🛡️', color: '#38b6ff', max: 8, desc: () => `+3 Armor & +50% Squad Regen.`, apply: (g) => { g.stats.armor += 3; g.stats.regen *= 1.5; } },
@@ -483,9 +491,9 @@ export const UPGRADES = [
   { id: 'rof', name: 'Drill Sergeant', max: 100, cost: (L) => Math.floor(18 * Math.pow(1.18, L)), desc: (L) => `×${fmtNum(Math.pow(1.08, L))} fire rate`, apply: (g, L) => { g.stats.fireRate *= Math.pow(1.08, L); } },
   { id: 'crit', name: 'Marksmanship', max: 60, cost: (L) => 20 + L * 18 + L * L * 2, desc: (L) => `+${L * 3}% crit chance (can exceed 100%!)`, apply: (g, L) => { g.stats.crit += L * 0.03; } },
   { id: 'crit_mult', name: 'Lethality Core', max: 80, cost: (L) => 24 + L * 20 + L * L * 2, desc: (L) => `+${L * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += L * 0.25; } },
-  { id: 'multi', name: 'Twin Link', max: 6, cost: (L) => Math.floor(120 * Math.pow(2.8, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi += L; } },
+  { id: 'multi', name: 'Twin Link', max: 3, cost: (L) => Math.floor(120 * Math.pow(2.8, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + Math.min(3, L)); } },
   { id: 'mk_start', name: 'Armory Forge', max: 50, cost: (L) => Math.floor(40 * Math.pow(1.25, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + L)}`, apply: (g, L) => { g.weaponMk += L; } },
-  { id: 'armor', name: 'Reactive Kevlar', max: 40, cost: (L) => 16 + L * 16 + L * L * 2, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += L; } },
+  { id: 'armor', name: 'Reactive Kevlar', max: 15, cost: (L) => 16 + L * 16 + L * L * 2, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
   { id: 'medic', name: 'Field Medic', max: 30, cost: (L) => 14 + L * 14 + L * L * 2, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
   { id: 'drones', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(65 * Math.pow(1.85, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
   { id: 'dash', name: 'Phase Thrusters', max: 15, cost: (L) => 22 + L * 22 + L * L * 3, desc: (L) => `-${Math.min(60, L * 4)}% Dash cooldown`, apply: (g, L) => { g.stats.dashCd *= Math.max(0.4, 1 - L * 0.04); } },
