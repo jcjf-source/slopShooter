@@ -56,6 +56,8 @@ function createMocks() {
     unlock() {}, setMute() {}, shoot() {}, hit() {}, kill() {}, coin() {},
     gateTick() {}, gateClaim() {}, explode() {}, dash() {}, overdrive() {},
     levelUp() {}, bossWarn() {}, bossPhase() {}, hurt() {}, merge() {}, updateMusic() {},
+    chainZap() {}, missileLaunch() {}, vortex() {}, warp() {}, powerUp() {}, achievement() {},
+    gameOver() {}, draftOpen() {}, draftPick() {}, uiClick() {}, uiBuy() {}, ascend() {},
   };
   const ui = {
     toast() {}, showBanner() {}, showDraft() {}, hideDraft() {},

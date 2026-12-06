@@ -163,6 +163,10 @@ class UIController {
     });
     row.replaceChildren(frag);
     modal.classList.remove('hidden');
+    if (this.game && this.game.audio.draftOpen) {
+      const anySynergy = choices.some((p) => curWep && perkStatMap[p.id] && getStatSynergy(curWep.id, perkStatMap[p.id]) === 'best');
+      this.game.audio.draftOpen(choices.length, anySynergy);
+    }
   }
 
   hideDraft() {
@@ -604,6 +608,19 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 
   // Button wiring
+  // UI sounds for every button via one delegated listener (shop cards are rebuilt on each render).
+  // Capture phase so the sound fires even if a handler re-renders the button away. Disabled buttons
+  // never fire click, so a shop-card button click is always a successful purchase.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    audio.unlock();
+    // Ascend has its own swell; Dash and Overdrive already play their ability sounds
+    if (btn.id === 'btnAscend' || btn.id === 'btnDash' || btn.id === 'btnOverdrive') return;
+    if (btn.closest('.card')) audio.uiBuy();
+    else audio.uiClick();
+  }, true);
+
   document.getElementById('btnPlay').onclick = () => { audio.unlock(); game.startRun(game.selectedSector); };
   document.getElementById('btnShop1').onclick = () => { audio.unlock(); ui.openShop('up'); };
   document.getElementById('btnShop2').onclick = () => { audio.unlock(); ui.openShop('up'); };
@@ -659,6 +676,7 @@ window.addEventListener('DOMContentLoaded', () => {
     clearTimeout(ui._ascTimer);
     const gained = game.ascendNow();
     if (gained > 0) {
+      audio.ascend();
       ui.toast('ASCENDED!', `+${gained} Ascension Cores`, 'Eternal power unlocked');
       ui.renderShop();
     }

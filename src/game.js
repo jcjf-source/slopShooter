@@ -239,6 +239,7 @@ export class Game {
 
     // Sector Warp starting boost so deploying into Sector 51, 101, 501+ starts appropriately strong
     if (this.wave > 1) {
+      this.audio.warp();
       const warpLvl = this.save.asc.asc_warp || 0;
       const warpMult = 1 + warpLvl * 0.35;
       const extraMk = Math.floor((this.wave - 1) * 0.48 * warpMult);
@@ -309,6 +310,7 @@ export class Game {
       this.save.unlockedSectors.push(n);
       this.save.unlockedSectors.sort((a, b) => a - b);
       this.writeSave();
+      this.audio.achievement();
       this.ui.toast('SECTOR UNLOCKED', `Warp Point: Level ${n}`, 'Select from Main Menu');
     }
 
@@ -503,7 +505,7 @@ export class Game {
       const pw = POWERUPS[pk.pwIdx];
       this.addFloatText(this.squad.x, this.squad.y, 75, pw.name + '!', pw.color, 20);
       this.spawnRing(this.squad.x, this.squad.y, 130, pw.rgb, 0.5);
-      this.audio.gateClaim();
+      this.audio.powerUp();
       if (pw.id === 'nuke') {
         this.hitstop = 0.055;
         this.addShake(20);
@@ -560,6 +562,7 @@ export class Game {
   pickDraft(idx) {
     if (this.state !== 'draft' || !this.draftChoices[idx]) return;
     const perk = this.draftChoices[idx];
+    this.audio.draftPick();
     this._applyPerk(perk);
     this.pendingDrafts--;
     if (this.pendingDrafts > 0) {
@@ -624,6 +627,7 @@ export class Game {
     // Homing micro-missile perk
     if (this.perks.homing > 0 && this.volleyCount % Math.max(2, 6 - this.perks.homing) === 0) {
       const mDmg = dmgBase * (1.8 + this.perks.homing * 0.6);
+      this.audio.missileLaunch();
       for (let side = -1; side <= 1; side += 2) {
         this._spawnBullet(
           clamp(this.squad.x + side * 16, laneMinX, laneMaxX), this.squad.y - 10,
@@ -811,6 +815,7 @@ export class Game {
 
     if (this.perks.vortex > 0 && critLv >= 1 && Math.random() < 0.18 && this.vortexes.length < 5) {
       this.vortexes.push({ x: e.x, y: e.y, life: 1.6, r: 120 + this.perks.vortex * 20 });
+      this.audio.vortex();
     }
 
     if (!noRecurse && this.perks.chain > 0 && Math.random() < 0.38) {
@@ -824,6 +829,7 @@ export class Game {
 
   _chainLightning(src, dmg, jumps) {
     let cur = src;
+    let zapped = false;
     const hit = new Set([src]);
     for (let j = 0; j < jumps; j++) {
       let best = null, bestD2 = 160 * 160;
@@ -845,6 +851,7 @@ export class Game {
         dx / len, dy / len, 0,
         4.5, len * 0.5, 0.3, 0.95, 1.0, 0.95
       );
+      if (!zapped) { this.audio.chainZap(); zapped = true; }
       this._damageEnemy(best, dmg, 0, true);
       cur = best;
     }
@@ -1140,7 +1147,7 @@ export class Game {
     for (let i = this.gates.length - 1; i >= 0; i--) {
       const claimed = this.gates[i].update(dt, this);
       if (claimed) {
-        this.audio.gateClaim();
+        this.audio.gateClaim(claimed.weapon ? claimed.rar : -1);
         this.score += 75 * this.wave;
         this.addFloatText(this.squad.x, this.squad.y, 75, claimed.getLabel(this), '#3ff6ff', 20);
         this.spawnRing(this.squad.x, this.squad.y, 110, [0.25, 0.96, 1.0], 0.45);
@@ -1665,6 +1672,7 @@ export class Game {
         this.save.ach[a.id] = true;
         this.save.medals += a.reward;
         this.writeSave();
+        this.audio.achievement();
         this.ui.toast('ACHIEVEMENT UNLOCKED', a.name, `+${a.reward} 🎖 Medals`);
       }
     }
@@ -1713,6 +1721,7 @@ export class Game {
     this.save.kills += this.kills;
     if (this.score > this.save.bestScore) this.save.bestScore = this.score;
     this.writeSave();
+    this.audio.gameOver();
     this.ui.showGameOver(earned);
   }
 
