@@ -1684,8 +1684,13 @@ export class Game {
 
   ascensionCoresGain() {
     if (!this.canAscend()) return 0;
+    return this.ascensionCoresAt(this.save.ascWave);
+  }
+
+  // Cores an Ascension would grant after reaching `wave` (used for the Armory preview table)
+  ascensionCoresAt(wave) {
     const mult = 1 + (this.save.asc.asc_cores || 0) * 0.25;
-    return Math.max(1, Math.round(Math.pow(this.save.ascWave / 35, 1.35) * mult));
+    return Math.max(1, Math.round(Math.pow(wave / 35, 1.35) * mult));
   }
 
   ascendNow() {

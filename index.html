@@ -123,10 +123,10 @@
     <div class="sectorBox" id="sectorList"></div>
     <div>
       <button class="btn" id="btnPlay">DEPLOY</button>
-      <button class="btn purpleBtn small" id="btnShop1">🎖 ARMORY &amp; ASCENSION</button>
+      <button class="btn purpleBtn small" id="btnShop1">ARMORY &amp; ASCENSION</button>
     </div>
-    <div class="gold" id="menuMedals" style="margin-top:10px;font-weight:900;letter-spacing:1.5px"></div>
-    <div id="bestTxt" style="margin-top:6px;opacity:0.75;font-size:13px"></div>
+    <div class="menuChips" id="menuMedals"></div>
+    <div class="menuBest" id="bestTxt"></div>
   </div>
 
   <!-- Level Up Draft Modal -->
@@ -140,32 +140,43 @@
 
   <!-- Armory / Ascension / Achievements -->
   <div id="shop" class="overlay hidden">
-    <h1>COMMAND ARMORY</h1>
-    <div class="shopTop">
-      <span class="gold" id="shopMedals">🎖 0 MEDALS</span>
-      <span class="purple" id="shopCores">✦ 0 CORES</span>
+    <div class="shopFrame">
+      <div class="shopBar">
+        <h2 class="shopTitle">ARMORY</h2>
+        <span class="curChip medal" id="shopMedals"></span>
+        <span class="curChip core" id="shopCores"></span>
+        <button class="shopClose" id="btnShopBack" aria-label="Close Armory" title="Close [Esc]">✕</button>
+      </div>
+      <div class="shopNav">
+        <div class="tabs" role="tablist">
+          <button id="tabUp" class="on" role="tab">UPGRADES<em id="tabUpBadge" class="hidden"></em></button>
+          <button id="tabAsc" role="tab">ASCEND<em id="tabAscBadge" class="hidden"></em></button>
+          <button id="tabAch" role="tab">FEATS<em id="tabAchBadge" class="count"></em></button>
+        </div>
+        <div class="bulkBar" id="bulkBar">
+          <span class="hudLbl">BUY</span>
+          <button id="bulk1" class="on">×1</button>
+          <button id="bulk10">×10</button>
+          <button id="bulkMax">MAX</button>
+        </div>
+      </div>
+      <div class="shopScroll" id="shopScroll">
+        <div class="ascBanner hidden" id="ascBanner">
+          <div class="ascText">
+            <div class="hudLbl goldLbl" id="ascHead">ASCENSION</div>
+            <div id="ascInfo"></div>
+            <div class="ascTable" id="ascTable"></div>
+          </div>
+          <button class="btn purpleBtn" id="btnAscend">ASCEND</button>
+        </div>
+        <div class="grid" id="shopGrid"></div>
+        <div class="saveRow">
+          <span class="hudLbl">SAVE DATA</span>
+          <button class="btn small ghost" id="btnExport">EXPORT</button>
+          <button class="btn small ghost" id="btnImport">IMPORT</button>
+        </div>
+      </div>
     </div>
-    <div class="tabs">
-      <button id="tabUp" class="on">UPGRADES</button>
-      <button id="tabAsc">ASCENSION</button>
-      <button id="tabAch">ACHIEVEMENTS</button>
-    </div>
-    <div class="bulkBar" id="bulkBar">
-      <span>BUY:</span>
-      <button id="bulk1" class="on">x1</button>
-      <button id="bulk10">x10</button>
-      <button id="bulkMax">MAX</button>
-    </div>
-    <div class="ascBanner hidden" id="ascBanner">
-      <div id="ascInfo" style="text-align:left;font-size:13px;flex:1 1 320px"></div>
-      <button class="btn purpleBtn small" id="btnAscend">ASCEND</button>
-    </div>
-    <div class="grid" id="shopGrid"></div>
-    <div class="saveRow">
-      <button class="btn small" id="btnExport">EXPORT SAVE</button>
-      <button class="btn small alt" id="btnImport">IMPORT SAVE</button>
-    </div>
-    <button class="btn" id="btnShopBack">BACK</button>
   </div>
 
   <!-- Pause -->
@@ -180,12 +191,12 @@
 
   <!-- Game Over -->
   <div id="overMenu" class="overlay hidden">
-    <h1 style="background:linear-gradient(180deg,#fff,#ff5d73 55%,#a0001e);-webkit-background-clip:text;background-clip:text">SQUAD LOST</h1>
+    <h1 class="loss">SQUAD LOST</h1>
     <h3>YOUR LEGION HAS FALLEN</h3>
     <div class="stats" id="overStats"></div>
     <div>
       <button class="btn" id="btnRestart2">REDEPLOY</button>
-      <button class="btn purpleBtn small" id="btnShop2">🎖 ARMORY &amp; ASCENSION</button>
+      <button class="btn purpleBtn small" id="btnShop2">ARMORY &amp; ASCENSION</button>
       <button class="btn alt small" id="btnMenu2">MAIN MENU</button>
     </div>
   </div>

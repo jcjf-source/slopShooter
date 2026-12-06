@@ -1,6 +1,6 @@
 import { fmtNum, toRoman, clamp, getBiome } from './utils.js';
 import { AudioFX } from './audio.js';
-import { WEAPON_MAP, RARITIES, weaponPerks, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile, multiShotStreams } from './data.js';
+import { WEAPON_MAP, RARITIES, weaponPerks, UPGRADES, UPGRADE_CATS, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile, multiShotStreams } from './data.js';
 import { WebGLRenderer } from './renderer.js';
 import { UIOverlay } from './overlay.js';
 import { Game } from './game.js';
@@ -40,6 +40,10 @@ class Input {
 // ============================================================================
 // DOM UI Controller
 // ============================================================================
+// Drawn currency icons (emoji render differently on every OS)
+const ICON_MEDAL = '<svg class="cIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h4l1 5-3 1zM17 2h-4l-1 5 3 1z" fill="#e0484f"/><circle cx="12" cy="15" r="7" fill="#f5b82e" stroke="#fff3b0" stroke-width="1.5"/><path d="M12 11l1.2 2.5 2.7.3-2 1.9.5 2.7-2.4-1.3-2.4 1.3.5-2.7-2-1.9 2.7-.3z" fill="#7a4a06"/></svg>';
+const ICON_CORE = '<svg class="cIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l3 8 8 3-8 3-3 8-3-8-8-3 8-3z" fill="#d878ff" stroke="#f3d6ff" stroke-width="1"/></svg>';
+
 class UIController {
   constructor() {
     this.el = (id) => document.getElementById(id);
@@ -91,8 +95,11 @@ class UIController {
 
   renderMenu() {
     const g = this.game;
-    this.el('menuMedals').textContent = `🎖 ${fmtNum(g.save.medals)} MEDALS  ·  ✦ ${fmtNum(g.save.cores)} ASCENSION CORES`;
-    this.el('bestTxt').textContent = `Best Level: ${fmtNum(g.save.bestWave)}  ·  Best Score: ${fmtNum(g.save.bestScore)}  ·  Total Kills: ${fmtNum(g.save.kills)}`;
+    this.el('menuMedals').innerHTML = `<span class="curChip medal">${ICON_MEDAL}${fmtNum(g.save.medals)}<small>MEDALS</small></span>`
+      + `<span class="curChip core">${ICON_CORE}${fmtNum(g.save.cores)}<small>CORES</small></span>`;
+    this.el('bestTxt').innerHTML = [
+      ['BEST LEVEL', fmtNum(g.save.bestWave)], ['BEST SCORE', fmtNum(g.save.bestScore)], ['TOTAL KILLS', fmtNum(g.save.kills)],
+    ].map(([l, v]) => `<div class="hudMetric"><div class="hudLbl">${l}</div><div class="hudMetricVal">${v}</div></div>`).join('');
 
     const box = this.el('sectorList');
     box.innerHTML = '';
@@ -163,6 +170,8 @@ class UIController {
   }
 
   openShop(tab = this.shopTab) {
+    const wasOpen = !this.el('shop').classList.contains('hidden');
+    if (tab !== this.shopTab || !wasOpen) this.el('shopScroll').scrollTop = 0;
     this.shopTab = tab;
     this.el('shop').classList.remove('hidden');
     this.renderShop();
@@ -190,105 +199,131 @@ class UIController {
     return { count, totalCost };
   }
 
+  _shopCard(item, L, currency, icon, accent) {
+    const g = this.game;
+    const maxed = L >= item.max;
+    const { count, totalCost } = this._calcBulk(item, L, currency === 'medals' ? g.save.medals : g.save.cores);
+    const have = g.save[currency];
+    const can = !maxed && have >= totalCost;
+    const cIco = currency === 'medals' ? ICON_MEDAL : ICON_CORE;
+    const card = document.createElement('div');
+    card.className = 'armCard' + (maxed ? ' max' : can ? ' can' : '');
+    if (accent) card.style.setProperty('--c', accent);
+    const now = L > 0 ? item.desc(L) : 'Not owned yet';
+    const next = maxed ? '' : `<div class="nx">${count > 1 ? `+${count} → ` : '→ '}${item.desc(L + count)}</div>`;
+    const btn = maxed
+      ? 'COMPLETE'
+      : can
+        ? `<span>BUY${count > 1 ? ` +${count}` : ''}</span><span class="price">${cIco}${fmtNum(totalCost)}</span>`
+        : `<span class="price no">${cIco}${fmtNum(totalCost)}</span><span class="need">NEED ${fmtNum(totalCost - have)}</span>`;
+    card.innerHTML = `
+      <div class="cardHdr"></div>
+      ${maxed ? '<div class="rib">MAX</div>' : ''}
+      <div class="medallion">${icon}</div>
+      <div class="armBody">
+        <div class="title">${item.name}</div>
+        <div class="lvRow"><span class="hudLbl">LEVEL</span><b>${L} / ${item.max}</b></div>
+        <div class="armXp"><div style="width:${Math.min(100, (L / item.max) * 100).toFixed(1)}%"></div></div>
+        <div class="desc"><div class="cur">${now}</div>${next}</div>
+      </div>
+      <button class="buy" ${can ? '' : 'disabled'} aria-label="${maxed ? 'Maxed' : `Buy ${item.name}`}">${btn}</button>
+    `;
+    card.querySelector('.buy').onclick = () => {
+      if (!can) return;
+      g.save[currency] -= totalCost;
+      const levels = currency === 'medals' ? g.save.up : g.save.asc;
+      levels[item.id] = L + count;
+      g.writeSave();
+      this.renderShop();
+      const again = this.el('shopGrid').querySelector(`[data-id="${item.id}"]`);
+      if (again) { again.classList.add('bought'); }
+    };
+    card.dataset.id = item.id;
+    return card;
+  }
+
   renderShop() {
     const g = this.game;
-    this.el('shopMedals').textContent = `🎖 ${fmtNum(g.save.medals)} MEDALS`;
-    this.el('shopCores').textContent = `✦ ${fmtNum(g.save.cores)} CORES`;
+    this.el('shopMedals').innerHTML = `${ICON_MEDAL}<span>${fmtNum(g.save.medals)}</span>`;
+    this.el('shopCores').innerHTML = `${ICON_CORE}<span>${fmtNum(g.save.cores)}</span>`;
 
-    this.el('tabUp').classList.toggle('on', this.shopTab === 'up');
-    this.el('tabAsc').classList.toggle('on', this.shopTab === 'asc');
-    this.el('tabAch').classList.toggle('on', this.shopTab === 'ach');
+    for (const [id, tab] of [['tabUp', 'up'], ['tabAsc', 'asc'], ['tabAch', 'ach']]) {
+      const b = this.el(id);
+      b.classList.toggle('on', this.shopTab === tab);
+      b.setAttribute('aria-selected', this.shopTab === tab ? 'true' : 'false');
+    }
+    // Badges: purchases affordable right now, and achievements unlocked
+    const affordable = (list, levels, have) => list.filter((it) => {
+      const L = levels[it.id] || 0;
+      return L < it.max && have >= it.cost(L);
+    }).length;
+    const upN = affordable(UPGRADES, g.save.up, g.save.medals);
+    const ascN = affordable(ASCENSION_NODES, g.save.asc, g.save.cores) + (g.canAscend() ? 1 : 0);
+    const setBadge = (id, n) => { const e = this.el(id); e.textContent = n; e.classList.toggle('hidden', !n); };
+    setBadge('tabUpBadge', upN);
+    setBadge('tabAscBadge', ascN);
+    const achGot = ACHIEVEMENTS.filter((a) => g.save.ach[a.id]).length;
+    this.el('tabAchBadge').textContent = `${achGot}/${ACHIEVEMENTS.length}`;
+
     this.el('bulkBar').classList.toggle('hidden', this.shopTab === 'ach');
-
     this.el('bulk1').classList.toggle('on', this.buyMult === 1);
     this.el('bulk10').classList.toggle('on', this.buyMult === 10);
     this.el('bulkMax').classList.toggle('on', this.buyMult === 'max');
 
-    // Ascension Banner
+    // Ascension plaque
     const ascBanner = this.el('ascBanner');
     ascBanner.classList.toggle('hidden', this.shopTab !== 'asc');
     if (this.shopTab === 'asc') {
+      const ready = g.canAscend();
       const gain = g.ascensionCoresGain();
-      this.el('ascInfo').innerHTML = g.canAscend()
-        ? `<b>ASCENSION READY:</b> Reset Medal Upgrades & Medals for <span class="purple">+${fmtNum(gain)} Ascension Cores</span>. Keeps Sectors, Achievements & Ascension Nodes!`
-        : `Reach <b>Level 50</b> to unlock Ascension${g.save.ascensions > 0 ? ' again' : ''} (best since last Ascension: Lv ${fmtNum(g.save.ascWave || 1)}). Mega-Bosses at Lv 25+ also drop Cores!`;
+      ascBanner.classList.toggle('ready', ready);
+      this.el('ascHead').textContent = ready ? 'ASCENSION READY' : 'ASCENSION LOCKED';
+      this.el('ascInfo').innerHTML = ready
+        ? `Reset your Medals and Upgrades for <b class="purple">+${fmtNum(gain)} Cores</b>. Sectors, Feats and Ascension nodes are kept.`
+        : `Reach <b>Level 50</b> to ascend${g.save.ascensions > 0 ? ' again' : ''}. Best since last Ascension: <b>Lv ${fmtNum(g.save.ascWave || 1)}</b>. Mega-Bosses (every 25 levels) also drop Cores.`;
+      const marks = [...new Set([Math.max(50, g.save.ascWave || 1), 75, 100, 150])].sort((a, b) => a - b).slice(0, 4);
+      this.el('ascTable').innerHTML = marks.map((w) => `<div class="ascCell${w === g.save.ascWave && ready ? ' now' : ''}"><span class="hudLbl">${w === g.save.ascWave && ready ? 'NOW' : `AT LV ${w}`}</span><b>${ICON_CORE}${fmtNum(g.ascensionCoresAt(w))}</b></div>`).join('');
       const btnAsc = this.el('btnAscend');
-      btnAsc.disabled = !g.canAscend();
-      btnAsc.textContent = !g.canAscend() ? 'LOCKED (LV 50)'
-        : this.ascArmed ? `CONFIRM: RESET MEDALS & UPGRADES?` : `ASCEND (+${fmtNum(gain)} ✦)`;
-      btnAsc.classList.toggle('armed', !!this.ascArmed && g.canAscend());
+      btnAsc.disabled = !ready;
+      btnAsc.textContent = !ready ? 'LOCKED · LV 50'
+        : this.ascArmed ? 'TAP AGAIN TO CONFIRM' : `ASCEND +${fmtNum(gain)} CORES`;
+      btnAsc.classList.toggle('armed', !!this.ascArmed && ready);
     }
 
     const grid = this.el('shopGrid');
-    grid.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    const head = (txt, sub) => {
+      const h = document.createElement('div');
+      h.className = 'catHead';
+      h.innerHTML = `<span>${txt}</span>${sub ? `<small>${sub}</small>` : ''}`;
+      frag.appendChild(h);
+    };
 
     if (this.shopTab === 'up') {
-      for (const u of UPGRADES) {
-        const L = g.save.up[u.id] || 0;
-        const maxed = L >= u.max;
-        const { count, totalCost } = this._calcBulk(u, L, g.save.medals);
-        const card = document.createElement('div');
-        card.className = 'card' + (maxed ? ' got' : '');
-        card.innerHTML = `
-          <div>
-            <div class="n">${u.name}</div>
-            <div class="pips">LV ${L} / ${u.max}</div>
-            <div class="d">${L > 0 ? u.desc(L) : u.desc(1)}</div>
-          </div>
-          <button ${maxed || g.save.medals < totalCost ? 'disabled' : ''}>
-            ${maxed ? 'MAXED' : `BUY +${count} · ${fmtNum(totalCost)} 🎖`}
-          </button>
-        `;
-        card.querySelector('button').onclick = () => {
-          if (maxed || g.save.medals < totalCost) return;
-          g.save.medals -= totalCost;
-          g.save.up[u.id] = L + count;
-          g.writeSave();
-          this.renderShop();
-        };
-        grid.appendChild(card);
+      for (const cat of UPGRADE_CATS) {
+        const items = UPGRADES.filter((u) => u.cat === cat.id);
+        if (!items.length) continue;
+        head(cat.name.toUpperCase());
+        for (const u of items) frag.appendChild(this._shopCard(u, g.save.up[u.id] || 0, 'medals', u.icon, null));
       }
     } else if (this.shopTab === 'asc') {
-      for (const n of ASCENSION_NODES) {
-        const L = g.save.asc[n.id] || 0;
-        const maxed = L >= n.max;
-        const { count, totalCost } = this._calcBulk(n, L, g.save.cores);
-        const card = document.createElement('div');
-        card.className = 'card' + (maxed ? ' got' : '');
-        card.innerHTML = `
-          <div>
-            <div class="n" style="color:#e5b8ff">${n.name}</div>
-            <div class="pips">RANK ${L} / ${n.max}</div>
-            <div class="d">${L > 0 ? n.desc(L) : n.desc(1)}</div>
-          </div>
-          <button class="ascBtn" ${maxed || g.save.cores < totalCost ? 'disabled' : ''}>
-            ${maxed ? 'MAXED' : `UPGRADE +${count} · ${fmtNum(totalCost)} ✦`}
-          </button>
-        `;
-        card.querySelector('button').onclick = () => {
-          if (maxed || g.save.cores < totalCost) return;
-          g.save.cores -= totalCost;
-          g.save.asc[n.id] = L + count;
-          g.writeSave();
-          this.renderShop();
-        };
-        grid.appendChild(card);
-      }
+      head('ASCENSION NODES', 'Permanent · kept through every Ascension');
+      for (const n of ASCENSION_NODES) frag.appendChild(this._shopCard(n, g.save.asc[n.id] || 0, 'cores', n.icon, '#d878ff'));
     } else {
+      head('FEATS', `${achGot} of ${ACHIEVEMENTS.length} unlocked`);
       for (const a of ACHIEVEMENTS) {
         const got = !!g.save.ach[a.id];
         const card = document.createElement('div');
-        card.className = 'card ' + (got ? 'got' : 'locked');
+        card.className = 'featTile' + (got ? ' got' : '');
         card.innerHTML = `
-          <div>
-            <div class="n">${got ? '★ ' : ''}${a.name}</div>
-            <div class="d">${a.desc}</div>
-          </div>
-          <div class="rw">${got ? 'UNLOCKED' : `REWARD: +${a.reward} 🎖`}</div>
+          <div class="medallion">${got ? '★' : '☆'}</div>
+          <div class="featBody"><div class="title">${a.name}</div><div class="fd">${a.desc}</div></div>
+          <div class="reward">${got ? 'UNLOCKED' : `${ICON_MEDAL}+${fmtNum(a.reward)}`}</div>
         `;
-        grid.appendChild(card);
+        frag.appendChild(card);
       }
     }
+    grid.replaceChildren(frag);
   }
 
   showGameOver(medalsEarned) {
@@ -300,8 +335,8 @@ class UIController {
       <span>Enemies Eliminated</span><span>${fmtNum(g.kills)}</span>
       <span>Bosses Defeated</span><span>${fmtNum(g.bossKills)}</span>
       ${g.lossBreakdown().map((l, i) => `<span>${i === 0 ? 'Killed by' : '&nbsp;'}</span><span class="danger">${l.src} (${l.pct}% of losses)</span>`).join('')}
-      <span>Medals Earned</span><span class="gold">+${fmtNum(medalsEarned)} 🎖</span>
-      <span>Total Medals</span><span class="gold">${fmtNum(g.save.medals)} 🎖</span>
+      <span class="medalRow">Medals Earned</span><span class="medalRow gold">+${fmtNum(medalsEarned)}${ICON_MEDAL}</span>
+      <span>Total Medals</span><span class="gold">${fmtNum(g.save.medals)}${ICON_MEDAL}</span>
     `;
   }
 

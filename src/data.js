@@ -484,40 +484,48 @@ export const LEVEL_PERKS = [
   { id: 'lucky', name: 'Hyper-Luck', icon: '🍀', color: '#3dff9a', max: 6, desc: () => `Higher rarity Gates & +35% Power-Up drop rate.`, apply: (g) => { g.stats.luck += 4; g.stats.dropMult *= 1.35; } },
 ];
 
+// Armory categories, in display order
+export const UPGRADE_CATS = [
+  { id: 'fire', name: 'Firepower' },
+  { id: 'squad', name: 'Squad' },
+  { id: 'tactics', name: 'Tactics' },
+  { id: 'econ', name: 'Economy' },
+];
+
 // 18 Permanent Armory Upgrades (Medals) — deep caps for infinite scaling
 export const UPGRADES = [
-  { id: 'reserves', name: 'Reserves', max: 50, cost: (L) => 12 + L * 10 + Math.floor(L * L * 1.4), desc: (L) => `+${L * 2} starting soldiers`, apply: (g, L) => { g.squad.add(L * 2); } },
+  { id: 'reserves', cat: 'squad', icon: '🪖', name: 'Reserves', max: 50, cost: (L) => 12 + L * 10 + Math.floor(L * L * 1.4), desc: (L) => `+${L * 2} starting soldiers`, apply: (g, L) => { g.squad.add(L * 2); } },
   // Permanent damage is additive per level and capped, so Super/Hyper-Crit and big multipliers are earned in-run
-  { id: 'damage', name: 'Hollow Points', max: 25, cost: (L) => Math.floor(15 * Math.pow(1.16, L)), desc: (L) => `+${Math.min(25, L) * 8}% weapon damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(25, L) * 0.08; } },
-  { id: 'rof', name: 'Drill Sergeant', max: 25, cost: (L) => Math.floor(18 * Math.pow(1.18, L)), desc: (L) => `+${Math.min(25, L) * 6}% fire rate`, apply: (g, L) => { g.stats.fireRate *= 1 + Math.min(25, L) * 0.06; } },
-  { id: 'crit', name: 'Marksmanship', max: 16, cost: (L) => 20 + L * 18 + L * L * 2, desc: (L) => `+${Math.min(16, L) * 3}% crit chance`, apply: (g, L) => { g.stats.crit += Math.min(16, L) * 0.03; } },
-  { id: 'crit_mult', name: 'Lethality Core', max: 20, cost: (L) => 24 + L * 20 + L * L * 2, desc: (L) => `+${Math.min(20, L) * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += Math.min(20, L) * 0.25; } },
-  { id: 'multi', name: 'Twin Link', max: 3, cost: (L) => Math.floor(120 * Math.pow(2.8, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + Math.min(3, L)); } },
-  { id: 'mk_start', name: 'Armory Forge', max: 20, cost: (L) => Math.floor(40 * Math.pow(1.25, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
-  { id: 'armor', name: 'Reactive Kevlar', max: 15, cost: (L) => 16 + L * 16 + L * L * 2, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
-  { id: 'medic', name: 'Field Medic', max: 30, cost: (L) => 14 + L * 14 + L * L * 2, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
-  { id: 'drones', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(65 * Math.pow(1.85, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
-  { id: 'dash', name: 'Phase Thrusters', max: 15, cost: (L) => 22 + L * 22 + L * L * 3, desc: (L) => `-${Math.min(60, L * 4)}% Dash cooldown`, apply: (g, L) => { g.stats.dashCd *= Math.max(0.4, 1 - L * 0.04); } },
-  { id: 'overdrive', name: 'Surge Capacitor', max: 20, cost: (L) => 25 + L * 25 + L * L * 3, desc: (L) => `+${L * 15}% Overdrive charge & power`, apply: (g, L) => { g.stats.odCharge *= 1 + L * 0.15; g.perks.odMult += L * 0.15; } },
-  { id: 'coin_gain', name: 'Salvage Rig', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% coins earned`, apply: (g, L) => { g.stats.coinMult *= 1 + L * 0.2; } },
-  { id: 'xp_gain', name: 'Combat Telemetry', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% XP earned`, apply: (g, L) => { g.stats.xpMult *= 1 + L * 0.2; } },
-  { id: 'bounty', name: 'Bounty Hunter', max: 50, cost: (L) => Math.floor(30 * Math.pow(1.2, L)), desc: (L) => `+${L * 15}% Medals earned`, apply: () => {} },
-  { id: 'gate_amp', name: 'Gate Amplifier', max: 40, cost: (L) => Math.floor(25 * Math.pow(1.22, L)), desc: (L) => `+${L * 12}% Gate bonus & charge speed`, apply: (g, L) => { g.stats.gatePower *= 1 + L * 0.12; g.stats.gateCharge *= 1 + L * 0.12; } },
-  { id: 'fieldkit', name: 'Field Kit', max: 6, cost: (L) => Math.floor(80 * Math.pow(2.5, L)), desc: (L) => `Start with ${RARITIES[Math.min(RARITIES.length - 1, L)].name} weapon`, apply: (g, L) => { g.weaponRar = Math.max(g.weaponRar, Math.min(RARITIES.length - 1, L)); } },
-  { id: 'boss_bane', name: 'Siege Protocol', max: 50, cost: (L) => Math.floor(25 * Math.pow(1.19, L)), desc: (L) => `+${L * 15}% damage vs Bosses & Elites`, apply: (g, L) => { g.stats.bossDmg += L * 0.15; } },
+  { id: 'damage', cat: 'fire', icon: '🎯', name: 'Hollow Points', max: 25, cost: (L) => Math.floor(15 * Math.pow(1.16, L)), desc: (L) => `+${Math.min(25, L) * 8}% weapon damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(25, L) * 0.08; } },
+  { id: 'rof', cat: 'fire', icon: '⚡', name: 'Drill Sergeant', max: 25, cost: (L) => Math.floor(18 * Math.pow(1.18, L)), desc: (L) => `+${Math.min(25, L) * 6}% fire rate`, apply: (g, L) => { g.stats.fireRate *= 1 + Math.min(25, L) * 0.06; } },
+  { id: 'crit', cat: 'fire', icon: '✴️', name: 'Marksmanship', max: 16, cost: (L) => 20 + L * 18 + L * L * 2, desc: (L) => `+${Math.min(16, L) * 3}% crit chance`, apply: (g, L) => { g.stats.crit += Math.min(16, L) * 0.03; } },
+  { id: 'crit_mult', cat: 'fire', icon: '💥', name: 'Lethality Core', max: 20, cost: (L) => 24 + L * 20 + L * L * 2, desc: (L) => `+${Math.min(20, L) * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += Math.min(20, L) * 0.25; } },
+  { id: 'multi', cat: 'fire', icon: '🔱', name: 'Twin Link', max: 3, cost: (L) => Math.floor(120 * Math.pow(2.8, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + Math.min(3, L)); } },
+  { id: 'mk_start', cat: 'fire', icon: '🛠️', name: 'Armory Forge', max: 20, cost: (L) => Math.floor(40 * Math.pow(1.25, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
+  { id: 'armor', cat: 'squad', icon: '🛡️', name: 'Reactive Kevlar', max: 15, cost: (L) => 16 + L * 16 + L * L * 2, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
+  { id: 'medic', cat: 'squad', icon: '➕', name: 'Field Medic', max: 30, cost: (L) => 14 + L * 14 + L * L * 2, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
+  { id: 'drones', cat: 'squad', icon: '🛸', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(65 * Math.pow(1.85, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
+  { id: 'dash', cat: 'tactics', icon: '💨', name: 'Phase Thrusters', max: 15, cost: (L) => 22 + L * 22 + L * L * 3, desc: (L) => `-${Math.min(60, L * 4)}% Dash cooldown`, apply: (g, L) => { g.stats.dashCd *= Math.max(0.4, 1 - L * 0.04); } },
+  { id: 'overdrive', cat: 'tactics', icon: '🔋', name: 'Surge Capacitor', max: 20, cost: (L) => 25 + L * 25 + L * L * 3, desc: (L) => `+${L * 15}% Overdrive charge & power`, apply: (g, L) => { g.stats.odCharge *= 1 + L * 0.15; g.perks.odMult += L * 0.15; } },
+  { id: 'coin_gain', cat: 'econ', icon: '🪙', name: 'Salvage Rig', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% coins earned`, apply: (g, L) => { g.stats.coinMult *= 1 + L * 0.2; } },
+  { id: 'xp_gain', cat: 'econ', icon: '📡', name: 'Combat Telemetry', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% XP earned`, apply: (g, L) => { g.stats.xpMult *= 1 + L * 0.2; } },
+  { id: 'bounty', cat: 'econ', icon: '🏅', name: 'Bounty Hunter', max: 50, cost: (L) => Math.floor(30 * Math.pow(1.2, L)), desc: (L) => `+${L * 15}% Medals earned`, apply: () => {} },
+  { id: 'gate_amp', cat: 'tactics', icon: '🚪', name: 'Gate Amplifier', max: 40, cost: (L) => Math.floor(25 * Math.pow(1.22, L)), desc: (L) => `+${L * 12}% Gate bonus & charge speed`, apply: (g, L) => { g.stats.gatePower *= 1 + L * 0.12; g.stats.gateCharge *= 1 + L * 0.12; } },
+  { id: 'fieldkit', cat: 'fire', icon: '🎁', name: 'Field Kit', max: 6, cost: (L) => Math.floor(80 * Math.pow(2.5, L)), desc: (L) => `Start with ${RARITIES[Math.min(RARITIES.length - 1, L)].name} weapon`, apply: (g, L) => { g.weaponRar = Math.max(g.weaponRar, Math.min(RARITIES.length - 1, L)); } },
+  { id: 'boss_bane', cat: 'tactics', icon: '🏰', name: 'Siege Protocol', max: 50, cost: (L) => Math.floor(25 * Math.pow(1.19, L)), desc: (L) => `+${L * 15}% damage vs Bosses & Elites`, apply: (g, L) => { g.stats.bossDmg += L * 0.15; } },
 ];
 
 // 8 Prestige Ascension Nodes (purchased with Ascension Cores)
 export const ASCENSION_NODES = [
   // Prestige bonuses grow linearly and are capped so a few Cores can't multiply damage by thousands
-  { id: 'asc_dmg', name: 'Quantum Arsenal', max: 10, cost: (L) => 1 + L * 2, desc: (L) => `+${Math.min(10, L) * 25}% ALL Damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(10, L) * 0.25; } },
-  { id: 'asc_army', name: 'Cloning Vats', max: 10, cost: (L) => 2 + L * 3, desc: (L) => `+${Math.min(10, L) * 20}% Starting Squad & Recruit power`, apply: (g, L) => { const m = 1 + Math.min(10, L) * 0.2; if (L > 0) { const bonus = Math.round(g.squad.count * (m - 1)); if (bonus > 0) g.squad.add(bonus); g.stats.recruitMult *= m; } } },
-  { id: 'asc_medals', name: 'War Economy', max: 30, cost: (L) => 1 + L * 2, desc: (L) => `×${fmtNum(Math.pow(1.5, L))} Medals & Coins`, apply: (g, L) => { g.stats.coinMult *= Math.pow(1.5, L); } },
-  { id: 'asc_mk', name: 'Eternal Blueprint', max: 10, cost: (L) => 2 + L * 2, desc: (L) => `+${Math.min(10, L)} Starting Weapon MK`, apply: (g, L) => { g.weaponMk += Math.min(10, L); } },
-  { id: 'asc_perks', name: 'Tactical Genius', max: 2, cost: (L) => 4 + L * 8, desc: (L) => `+${L} Extra Card Choice on Level Up`, apply: () => {} },
-  { id: 'asc_cores', name: 'Core Harvester', max: 20, cost: (L) => 3 + L * 4, desc: (L) => `+${L * 25}% Ascension Cores from Mega-Bosses & Ascend`, apply: () => {} },
-  { id: 'asc_gate', name: 'Gate Overcharge', max: 25, cost: (L) => 2 + L * 3, desc: (L) => `Gates start +${L} upgrade tier(s) higher`, apply: (g, L) => { g.stats.gateStartTier += L; } },
-  { id: 'asc_warp', name: 'Hyper-Warp Drive', max: 20, cost: (L) => 2 + L * 3, desc: (L) => `Sector Warp grants +${L * 35}% extra starting soldiers & MK`, apply: () => {} },
+  { id: 'asc_dmg', cat: 'asc', icon: '⚛️', name: 'Quantum Arsenal', max: 10, cost: (L) => 1 + L * 2, desc: (L) => `+${Math.min(10, L) * 25}% ALL Damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(10, L) * 0.25; } },
+  { id: 'asc_army', cat: 'asc', icon: '🧬', name: 'Cloning Vats', max: 10, cost: (L) => 2 + L * 3, desc: (L) => `+${Math.min(10, L) * 20}% Starting Squad & Recruit power`, apply: (g, L) => { const m = 1 + Math.min(10, L) * 0.2; if (L > 0) { const bonus = Math.round(g.squad.count * (m - 1)); if (bonus > 0) g.squad.add(bonus); g.stats.recruitMult *= m; } } },
+  { id: 'asc_medals', cat: 'asc', icon: '💰', name: 'War Economy', max: 30, cost: (L) => 1 + L * 2, desc: (L) => `×${fmtNum(Math.pow(1.5, L))} Medals & Coins`, apply: (g, L) => { g.stats.coinMult *= Math.pow(1.5, L); } },
+  { id: 'asc_mk', cat: 'asc', icon: '📐', name: 'Eternal Blueprint', max: 10, cost: (L) => 2 + L * 2, desc: (L) => `+${Math.min(10, L)} Starting Weapon MK`, apply: (g, L) => { g.weaponMk += Math.min(10, L); } },
+  { id: 'asc_perks', cat: 'asc', icon: '🃏', name: 'Tactical Genius', max: 2, cost: (L) => 4 + L * 8, desc: (L) => `+${L} Extra Card Choice on Level Up`, apply: () => {} },
+  { id: 'asc_cores', cat: 'asc', icon: '💠', name: 'Core Harvester', max: 20, cost: (L) => 3 + L * 4, desc: (L) => `+${L * 25}% Ascension Cores from Mega-Bosses & Ascend`, apply: () => {} },
+  { id: 'asc_gate', cat: 'asc', icon: '🌀', name: 'Gate Overcharge', max: 25, cost: (L) => 2 + L * 3, desc: (L) => `Gates start +${L} upgrade tier(s) higher`, apply: (g, L) => { g.stats.gateStartTier += L; } },
+  { id: 'asc_warp', cat: 'asc', icon: '🚀', name: 'Hyper-Warp Drive', max: 20, cost: (L) => 2 + L * 3, desc: (L) => `Sector Warp grants +${L * 35}% extra starting soldiers & MK`, apply: () => {} },
 ];
 
 // 20 Achievements
