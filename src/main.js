@@ -397,14 +397,14 @@ class UIController {
     }
     const shopBtn = this.el('btnShop2');
     if (shopBtn) {
-      shopBtn.textContent = readyItems.length > 0 ? `ARMORY (${readyItems.length} READY!)` : 'ARMORY & ASCENSION';
+      shopBtn.textContent = readyItems.length > 0 ? `ARMOURY (${readyItems.length} READY!)` : 'ARMOURY & ASCENSION';
     }
     const teaser = this.el('overTeaser');
     if (teaser) {
       if (readyItems.length > 0) {
         readyItems.sort((a, b) => a.cost - b.cost);
         teaser.className = 'overTeaser ready';
-        teaser.innerHTML = `${ICON_MEDAL} <b>${readyItems.length} Armory upgrade${readyItems.length > 1 ? 's' : ''} ready!</b> Upgrade <b>${readyItems[0].u.name}</b> before redeploying.`;
+        teaser.innerHTML = `${ICON_MEDAL} <b>${readyItems.length} Armoury upgrade${readyItems.length > 1 ? 's' : ''} ready!</b> Upgrade <b>${readyItems[0].u.name}</b> before redeploying.`;
       } else if (closestItem) {
         teaser.className = 'overTeaser';
         teaser.innerHTML = `${ICON_MEDAL} Only <b>${fmtNum(closestGap)} Medals</b> away from <b>${closestItem.name}</b>!`;
@@ -767,7 +767,7 @@ window.addEventListener('DOMContentLoaded', () => {
   };
 
   document.getElementById('btnResetSave').onclick = () => {
-    if (!confirm('Reset ALL save data? This wipes Medals, Armory Upgrades, Ascension Cores, Sectors & Achievements.')) return;
+    if (!confirm('Reset ALL save data? This wipes Medals, Armoury Upgrades, Ascension Cores, Sectors & Achievements.')) return;
     try { localStorage.removeItem('squadSurgeV2'); } catch {}
     game.save = game.loadSave();
     game.selectedSector = 1;

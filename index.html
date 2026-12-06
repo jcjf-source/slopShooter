@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <title>Slop Shooter — 3D Endless Horde Defense</title>
+  <title>Slop Shooter — 3D Endless Horde Defence</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <script type="importmap">
     {
@@ -17,10 +17,10 @@
     }
   </script>
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
-  <link rel="stylesheet" href="./styles.css?v=2026.12.06.2">
+  <link rel="stylesheet" href="./styles.css?v=2026.12.06.3">
   <script>
     (function () {
-      var APP_VER = '2026.12.06.2';
+      var APP_VER = '2026.12.06.3';
       if (location.protocol === 'file:') return;
       fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -93,7 +93,7 @@
       <div class="bPill" id="bsCrit"><span class="bl">CRIT</span><b id="bvCrit">8%</b></div>
       <div class="bPill" id="bsCdmg"><span class="bl">CDMG</span><b id="bvCdmg">×2.0</b></div>
       <div class="bPill" id="bsMulti"><span class="bl">SHOTS</span><b id="bvMulti">×1</b></div>
-      <div class="bPill" id="bsArmor"><span class="bl">ARMOR</span><b id="bvArmor">0</b></div>
+      <div class="bPill" id="bsArmor"><span class="bl">ARMOUR</span><b id="bvArmor">0</b></div>
       <div class="bPill" id="bsSpeed"><span class="bl">SPD</span><b id="bvSpeed">100%</b></div>
     </div>
   </div>
@@ -127,7 +127,7 @@
   <!-- Main Menu -->
   <div id="menu" class="overlay">
     <h1>SLOP SHOOTER</h1>
-    <h3>WEBGL2 INFINITE HORDE DEFENSE</h3>
+    <h3>INFINITE HORDE DEFENCE</h3>
     <div id="glWarn" class="hidden" style="color:#ff5d73;margin-bottom:10px;font-weight:800">
       WebGL2 is disabled or unavailable in this browser. Enable hardware acceleration for 3D rendering.
     </div>
@@ -141,7 +141,7 @@
     <div class="sectorBox" id="sectorList"></div>
     <div>
       <button class="btn" id="btnPlay">DEPLOY</button>
-      <button class="btn purpleBtn small" id="btnShop1">ARMORY &amp; ASCENSION</button>
+      <button class="btn purpleBtn small" id="btnShop1">ARMOURY &amp; ASCENSION</button>
     </div>
     <div class="menuChips" id="menuMedals"></div>
     <div class="menuBest" id="bestTxt"></div>
@@ -163,10 +163,10 @@
   <div id="shop" class="overlay hidden">
     <div class="shopFrame">
       <div class="shopBar">
-        <h2 class="shopTitle">ARMORY</h2>
+        <h2 class="shopTitle">ARMOURY</h2>
         <span class="curChip medal" id="shopMedals"></span>
         <span class="curChip core" id="shopCores"></span>
-        <button class="shopClose" id="btnShopBack" aria-label="Close Armory" title="Close [Esc]">✕</button>
+        <button class="shopClose" id="btnShopBack" aria-label="Close Armoury" title="Close [Esc]">✕</button>
       </div>
       <div class="shopNav">
         <div class="tabs" role="tablist">
@@ -221,11 +221,11 @@
     <div id="overTeaser" class="overTeaser hidden"></div>
     <div>
       <button class="btn" id="btnRestart2">REDEPLOY</button>
-      <button class="btn purpleBtn small" id="btnShop2">ARMORY &amp; ASCENSION</button>
+      <button class="btn purpleBtn small" id="btnShop2">ARMOURY &amp; ASCENSION</button>
       <button class="btn alt small" id="btnMenu2">MAIN MENU</button>
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=2026.12.06.2"></script>
+  <script type="module" src="./src/main.js?v=2026.12.06.3"></script>
 </body>
 </html>

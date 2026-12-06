@@ -269,8 +269,8 @@ export function remapStatsForWeapon(stats, oldWeaponId, newWeaponId) {
 // Telegraphed Wave Archetypes (with counter-pick Weapon Gates on the Right Lane)
 export const WAVE_ARCHETYPES = [
   {
-    id: 'armored', name: 'ARMORED PHALANX', color: '#ff952b', minWave: 3,
-    hint: 'HEAVY ARMOR · COUNTER: RAILGUN / ROCKETS',
+    id: 'armored', name: 'ARMOURED PHALANX', color: '#ff952b', minWave: 3,
+    hint: 'HEAVY ARMOUR · COUNTER: RAILGUN / ROCKETS',
     counters: ['sniper', 'rocket'],
     weights: { tank: 42, brute: 26, zombie: 28, runner: 8, shooter: 6, splitter: 4, sniper: 4, summoner: 4 },
   },
@@ -441,7 +441,7 @@ export const GATE_TYPES = [
   },
   {
     id: 'armor', cat: 'stat', w: 9,
-    label: (g, m, t = 0) => `+${Math.min(4, Math.max(1, Math.round(0.9 * m))) + t} Armor`,
+    label: (g, m, t = 0) => `+${Math.min(4, Math.max(1, Math.round(0.9 * m))) + t} Armour`,
     apply: (g, m, t = 0) => {
       const add = Math.min(4, Math.max(1, Math.round(0.9 * m))) + t;
       g.stats.armor = Math.min(30, g.stats.armor + add);
@@ -492,7 +492,7 @@ export const LEVEL_PERKS = [
   { id: 'multishot', name: 'Split Chamber', icon: '🔱', color: '#3ff6ff', max: 6, desc: () => `+1 Extra projectile stream for your entire squad.`, apply: (g) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + 1); } },
   { id: 'reinforce', name: 'Drop Pod', icon: '🪖', color: '#3dff9a', max: 10, desc: () => `Immediately deploy +25% Squad Soldiers (min +12).`, apply: (g) => { g.squad.add(Math.max(12, Math.round(g.squad.count * 0.25))); } },
   { id: 'burn', name: 'Plasma Burn', icon: '🔥', color: '#ff6a2b', max: 5, desc: () => `Hits ignite enemies for stacking thermal damage over time.`, apply: (g) => { g.perks.burn++; } },
-  { id: 'armor_up', name: 'Reactive Plating', icon: '🛡️', color: '#38b6ff', max: 8, desc: () => `+3 Armor & +50% Squad Regen.`, apply: (g) => { g.stats.armor += 3; g.stats.regen *= 1.5; } },
+  { id: 'armor_up', name: 'Reactive Plating', icon: '🛡️', color: '#38b6ff', max: 8, desc: () => `+3 Armour & +50% Squad Regen.`, apply: (g) => { g.stats.armor += 3; g.stats.regen *= 1.5; } },
   { id: 'gate_amp', name: 'Gate Resonance', icon: '🚪', color: '#d066ff', max: 5, desc: () => `Shootable Gates upgrade 40% faster and grant +20% bonus.`, apply: (g) => { g.stats.gatePower *= 1.2; g.stats.gateCharge *= 1.4; } },
   { id: 'blast_amp', name: 'Concussive Force', icon: '💣', color: '#ff4268', max: 6, desc: () => `+25% Explosion Radius & +35% Blast Damage.`, apply: (g) => { g.stats.blastMult *= 1.35; g.stats.blastRadius *= 1.25; } },
   { id: 'swift', name: 'Thruster Boots', icon: '👟', color: '#3ff6ff', max: 5, desc: () => `+18% Move Speed & +15% Projectile Velocity.`, apply: (g) => { g.stats.moveSpeed = Math.min(2.8, g.stats.moveSpeed + 0.18); g.stats.projSpeed *= 1.15; } },
@@ -526,8 +526,8 @@ export const UPGRADES = [
   { id: 'crit', cat: 'fire', icon: '✴️', name: 'Marksmanship', max: 16, cost: (L) => 34 + L * 34 + L * L * 5, desc: (L) => `+${Math.min(16, L) * 3}% crit chance`, apply: (g, L) => { g.stats.crit += Math.min(16, L) * 0.03; } },
   { id: 'crit_mult', cat: 'fire', icon: '💥', name: 'Lethality Core', max: 20, cost: (L) => 38 + L * 38 + L * L * 6, desc: (L) => `+${Math.min(20, L) * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += Math.min(20, L) * 0.25; } },
   { id: 'multi', cat: 'fire', icon: '🔱', name: 'Twin Link', max: 3, cost: (L) => Math.floor(220 * Math.pow(3.2, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + Math.min(3, L)); } },
-  { id: 'mk_start', cat: 'fire', icon: '🛠️', name: 'Armory Forge', max: 20, cost: (L) => Math.floor(60 * Math.pow(1.38, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
-  { id: 'armor', cat: 'squad', icon: '🛡️', name: 'Reactive Kevlar', max: 15, cost: (L) => 28 + L * 30 + L * L * 5, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
+  { id: 'mk_start', cat: 'fire', icon: '🛠️', name: 'Armoury Forge', max: 20, cost: (L) => Math.floor(60 * Math.pow(1.38, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
+  { id: 'armor', cat: 'squad', icon: '🛡️', name: 'Reactive Kevlar', max: 15, cost: (L) => 28 + L * 30 + L * L * 5, desc: (L) => `+${L} starting armour`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
   { id: 'medic', cat: 'squad', icon: '➕', name: 'Field Medic', max: 30, cost: (L) => 14 + L * 24 + L * L * 4, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
   { id: 'drones', cat: 'squad', icon: '🛸', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(110 * Math.pow(2.0, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
   { id: 'rerolls', cat: 'tactics', icon: '🎲', name: 'Draft Reroll Chip', max: 3, cost: (L) => Math.floor(55 * Math.pow(2.4, L)), desc: (L) => `+${L} extra Level-Up Draft Reroll(s) per run`, apply: (g, L) => { g.draftRerolls = (g.draftRerolls || 2) + L; } },

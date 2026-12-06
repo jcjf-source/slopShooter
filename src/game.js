@@ -907,7 +907,7 @@ export class Game {
         e.salvoPause = 0;
         e.salvoShots = 0;
         e.stunTimer = 1.25;
-        const labels = ['', 'ARMOR CRACKED! (+25% DMG)', 'PAULDRON SHATTERED! (+50% DMG)', 'CORE EXPOSED! (+75% DMG)', 'CRITICAL MELTDOWN! (2× DMG)'];
+        const labels = ['', 'ARMOUR CRACKED! (+25% DMG)', 'PAULDRON SHATTERED! (+50% DMG)', 'CORE EXPOSED! (+75% DMG)', 'CRITICAL MELTDOWN! (2× DMG)'];
         this.addFloatText(e.x, e.y, e.scaleY + 26, labels[newStage], '#ff9d2e', 20);
         this.addShake(5.5);
         if (this.audio.armorBreak) this.audio.armorBreak(newStage);
