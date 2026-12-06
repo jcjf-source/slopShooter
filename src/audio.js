@@ -1,6 +1,12 @@
-// Studio-grade procedural Web Audio Synthesizer + optional .mp3/.wav sample loader
-// Features: Master compressor + warm EQ, slapback space bus, zero-click envelopes,
-// pitch-varied layered weapon SFX, and a 4-bar driving D-minor action soundtrack.
+// Procedural Web Audio synthesizer + optional .mp3/.wav sample loader.
+// Signal flow:
+//   sfx voices  -> sfxBus  -> sfxComp (gentle) ----------------\
+//   delay send  -> delay (filtered slapback) -> sfxComp         >-> glue limiter -> master
+//   music voices -> musicBus -> musicDuck (sidechain-style) ---/
+// Music and SFX are compressed separately so kicks and blasts never pump the whole mix;
+// a fast limiter on the sum only catches true peaks. Big impacts briefly duck the music.
+// Music is scheduled ahead on the audio clock (lookahead scheduler) so the groove stays tight
+// regardless of frame rate. Spammy SFX use a voice cap and repetition attenuation.
 
 const PENTATONIC = [
   293.66, 329.63, 392.0, 440.0, 523.25,
@@ -18,20 +24,34 @@ const CHORD_ARPS = [
 
 const jitter = (v, pct = 0.06) => v * (1 + (Math.random() * 2 - 1) * pct);
 
+const MASTER_GAIN = 0.6;
+// Music lookahead scheduler: how far ahead notes are queued on the audio clock
+const LOOKAHEAD = 0.15;
+// Max simultaneous low-priority SFX voices (shots, hits, kills, coins...)
+const SPAM_VOICE_CAP = 28;
+// Repetition attenuation: heat decays with this time constant (seconds)
+const REP_TAU = 0.3;
+
 export class AudioFX {
   constructor() {
     this.ctx = null;
     this.master = null;
     this.sfxBus = null;
     this.musicBus = null;
+    this.musicDuck = null;
     this.delayIn = null;
     this.muted = false;
     this.musicOn = true;
     this.last = new Map();
+    this.heat = new Map();
     this.noiseBuf = null;
     this.samples = new Map();
-    this.beatTimer = 0;
     this.beatStep = 0;
+    this.nextNoteTime = 0;
+    // Per-trigger state set by _can(): volume scale + whether voices count toward the spam cap
+    this._volScale = 1;
+    this._spam = false;
+    this._spamVoices = 0;
   }
 
   unlock() {
@@ -41,28 +61,47 @@ export class AudioFX {
       const ctx = new AC();
       this.ctx = ctx;
 
-      // Master dynamics compressor prevents harsh clipping when hordes/explosions overlap
-      const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -14;
-      comp.knee.value = 18;
-      comp.ratio.value = 6;
-      comp.attack.value = 0.004;
-      comp.release.value = 0.14;
+      // SFX: moderate compression so dense fights stay even without squashing transients
+      const sfxComp = ctx.createDynamicsCompressor();
+      sfxComp.threshold.value = -16;
+      sfxComp.knee.value = 10;
+      sfxComp.ratio.value = 3.5;
+      sfxComp.attack.value = 0.006;
+      sfxComp.release.value = 0.12;
 
-      // Gentle warm high-shelf rolloff so nothing sounds piercing
-      const eq = ctx.createBiquadFilter();
-      eq.type = 'highshelf';
-      eq.frequency.value = 5500;
-      eq.gain.value = -4;
+      // Music: light glue only, then a ducking gain driven by big SFX events
+      const musicComp = ctx.createDynamicsCompressor();
+      musicComp.threshold.value = -18;
+      musicComp.knee.value = 12;
+      musicComp.ratio.value = 2.5;
+      musicComp.attack.value = 0.01;
+      musicComp.release.value = 0.2;
+
+      // Final brickwall-ish limiter on the sum: only catches true peaks
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.08;
+
+      // Only tame the very top (fizz above ~10 kHz); presence range is left open
+      const air = ctx.createBiquadFilter();
+      air.type = 'highshelf';
+      air.frequency.value = 10000;
+      air.gain.value = -2;
 
       this.master = ctx.createGain();
-      this.master.gain.value = this.muted ? 0 : 0.52;
+      this.master.gain.value = this.muted ? 0 : MASTER_GAIN;
 
       this.sfxBus = ctx.createGain();
-      this.sfxBus.gain.value = 0.82;
+      this.sfxBus.gain.value = 0.85;
 
       this.musicBus = ctx.createGain();
-      this.musicBus.gain.value = 0.44;
+      this.musicBus.gain.value = 0.42;
+
+      this.musicDuck = ctx.createGain();
+      this.musicDuck.gain.value = 1;
 
       // Subtle filtered slapback delay for musical space on chimes, railguns & arps
       const delay = ctx.createDelay(0.4);
@@ -71,9 +110,9 @@ export class AudioFX {
       fb.gain.value = 0.24;
       const dFilt = ctx.createBiquadFilter();
       dFilt.type = 'lowpass';
-      dFilt.frequency.value = 1800;
+      dFilt.frequency.value = 2600;
       const wet = ctx.createGain();
-      wet.gain.value = 0.22;
+      wet.gain.value = 0.2;
 
       this.delayIn = ctx.createGain();
       this.delayIn.gain.value = 1.0;
@@ -82,12 +121,16 @@ export class AudioFX {
       dFilt.connect(fb);
       fb.connect(delay);
       dFilt.connect(wet);
-      wet.connect(eq);
+      wet.connect(sfxComp);
 
-      this.sfxBus.connect(eq);
-      this.musicBus.connect(eq);
-      eq.connect(comp);
-      comp.connect(this.master);
+      this.sfxBus.connect(sfxComp);
+      this.musicBus.connect(musicComp);
+      musicComp.connect(this.musicDuck);
+
+      sfxComp.connect(limiter);
+      this.musicDuck.connect(limiter);
+      limiter.connect(air);
+      air.connect(this.master);
       this.master.connect(ctx.destination);
 
       this._buildNoise();
@@ -114,9 +157,10 @@ export class AudioFX {
     src.buffer = buf;
     src.playbackRate.value = jitter(1, rateJitter);
     const g = this.ctx.createGain();
-    g.gain.value = vol;
+    g.gain.value = vol * this._volScale;
     src.connect(g);
     g.connect(this.sfxBus);
+    this._track(src);
     src.start();
     return true;
   }
@@ -140,20 +184,55 @@ export class AudioFX {
   setMute(m) {
     this.muted = m;
     if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(m ? 0 : 0.52, this.ctx.currentTime, 0.025);
+      this.master.gain.setTargetAtTime(m ? 0 : MASTER_GAIN, this.ctx.currentTime, 0.025);
     }
   }
 
-  _can(key, cdMs) {
+  // Briefly pull the music down under a big impact (sidechain-style), then let it recover
+  duckMusic(depth = 0.5, hold = 0.06, release = 0.35) {
+    if (!this.musicDuck || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const g = this.musicDuck.gain;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(Math.max(0.05, 1 - depth), t + 0.015);
+    g.setValueAtTime(Math.max(0.05, 1 - depth), t + 0.015 + hold);
+    g.linearRampToValueAtTime(1, t + 0.015 + hold + release);
+  }
+
+  // Gate a trigger. `spam` sounds (fired many times a second) also get:
+  //  - a global voice cap, so hordes never stack dozens of identical voices
+  //  - repetition attenuation: the more often a key fires, the quieter each repeat
+  //  - random level variation so rapid repeats don't sound machine-identical
+  _can(key, cdMs, spam = false) {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return false;
     const now = performance.now();
     const prev = this.last.get(key) || 0;
     if (now - prev < cdMs) return false;
+    if (spam && this._spamVoices >= SPAM_VOICE_CAP) return false;
     this.last.set(key, now);
+
+    this._spam = spam;
+    if (spam) {
+      const dtS = prev ? (now - prev) / 1000 : 10;
+      const h = (this.heat.get(key) || 0) * Math.exp(-dtS / REP_TAU) + 1;
+      this.heat.set(key, h);
+      // 1 for isolated hits, ~0.45 once a key is firing continuously
+      const rep = Math.max(0.45, 1 / Math.sqrt(h));
+      this._volScale = rep * jitter(1, 0.15);
+    } else {
+      this._volScale = 1;
+    }
     return true;
   }
 
-  // Zero-click filtered oscillator voice
+  _track(node) {
+    if (!this._spam) return;
+    this._spamVoices++;
+    node.onended = () => { this._spamVoices = Math.max(0, this._spamVoices - 1); };
+  }
+
+  // Zero-click filtered oscillator voice. `at` = absolute audio-clock start time (music scheduler).
   _tone({
     type = 'triangle',
     f0 = 220,
@@ -162,6 +241,7 @@ export class AudioFX {
     vol = 0.12,
     atk = 0.004,
     delay = 0,
+    at = 0,
     lp = 0,
     lpEnd = 0,
     q = 1,
@@ -169,7 +249,8 @@ export class AudioFX {
     sendDelay = 0,
   }) {
     const ctx = this.ctx;
-    const t = ctx.currentTime + delay;
+    const t = (at || ctx.currentTime) + delay;
+    if (bus !== 'music') vol *= this._volScale;
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(Math.max(20, f0), t);
@@ -204,6 +285,7 @@ export class AudioFX {
       send.connect(this.delayIn);
     }
 
+    if (bus !== 'music') this._track(osc);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
@@ -218,11 +300,13 @@ export class AudioFX {
     type = 'bandpass',
     q = 1.0,
     delay = 0,
+    at = 0,
     bus = 'sfx',
   }) {
     if (!this.noiseBuf) return;
     const ctx = this.ctx;
-    const t = ctx.currentTime + delay;
+    const t = (at || ctx.currentTime) + delay;
+    if (bus !== 'music') vol *= this._volScale;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuf;
     // Random start offset in noise buffer so consecutive bursts never phase-lock
@@ -245,55 +329,66 @@ export class AudioFX {
     flt.connect(g);
     g.connect(bus === 'music' ? this.musicBus : this.sfxBus);
 
+    if (bus !== 'music') this._track(src);
     src.start(t, offset, dur + 0.02);
+  }
+
+  // Short bright transient (the "snap" at the front of a shot or impact) so sounds cut through
+  _click(vol = 0.05, freq = 4200, dur = 0.012) {
+    this._noise({ dur, vol, atk: 0.0008, freq: jitter(freq, 0.12), type: 'highpass', q: 0.7 });
   }
 
   // ==========================================================================
   // Distinct, Punchy Weapon SFX
   // ==========================================================================
   shoot(weaponId) {
-    const cd = weaponId === 'machinegun' ? 48 : weaponId === 'laser' ? 95 : 65;
-    if (!this._can('shoot_' + weaponId, cd)) return;
+    const cd = weaponId === 'machinegun' ? 58 : weaponId === 'laser' ? 95 : 65;
+    if (!this._can('shoot_' + weaponId, cd, true)) return;
     if (this._playSample('shoot_' + weaponId, 0.42)) return;
 
     switch (weaponId) {
       case 'rifle':
         // Crisp tactical plasma carbine: punchy low-mid thump + clean filtered snap
-        this._tone({ type: 'triangle', f0: jitter(250, 0.07), f1: 72, dur: 0.065, vol: 0.13, lp: 1800 });
-        this._noise({ dur: 0.032, vol: 0.08, freq: jitter(2400, 0.1), freqEnd: 900, type: 'bandpass', q: 1.4 });
+        this._click(0.05, 5200);
+        this._tone({ type: 'triangle', f0: jitter(250, 0.1), f1: 72, dur: 0.065, vol: 0.13, lp: 3600, lpEnd: 900 });
+        this._noise({ dur: 0.032, vol: 0.08, freq: jitter(2800, 0.14), freqEnd: 1100, type: 'bandpass', q: 1.2 });
         break;
 
       case 'machinegun':
         // Tight mechanical rotary bark (filtered, punchy, non-fatiguing)
-        this._tone({ type: 'sawtooth', f0: jitter(185, 0.09), f1: 68, dur: 0.045, vol: 0.095, lp: 1150, lpEnd: 360 });
-        this._noise({ dur: 0.022, vol: 0.075, freq: jitter(2900, 0.12), type: 'bandpass', q: 1.8 });
+        this._click(0.035, 4800, 0.009);
+        this._tone({ type: 'sawtooth', f0: jitter(185, 0.12), f1: 68, dur: 0.045, vol: 0.085, lp: 2400, lpEnd: 500 });
+        this._noise({ dur: 0.022, vol: 0.065, freq: jitter(3200, 0.16), type: 'bandpass', q: 1.4 });
         break;
 
       case 'shotgun':
         // Heavy chest-thumping blast + wide resonant crackle + subtle pump click
-        this._tone({ type: 'sine', f0: jitter(135, 0.06), f1: 36, dur: 0.16, vol: 0.24 });
-        this._noise({ dur: 0.14, vol: 0.22, freq: jitter(1750, 0.08), freqEnd: 360, type: 'lowpass', q: 1.2 });
+        this._click(0.07, 3800, 0.016);
+        this._tone({ type: 'sine', f0: jitter(135, 0.08), f1: 36, dur: 0.16, vol: 0.24 });
+        this._noise({ dur: 0.14, vol: 0.22, freq: jitter(3200, 0.1), freqEnd: 420, type: 'lowpass', q: 1.0 });
         this._noise({ dur: 0.025, vol: 0.06, freq: 2400, type: 'bandpass', delay: 0.095 });
         break;
 
       case 'sniper':
         // Deep heavy sci-fi rail-laser discharge: sub-bass cannon drop + resonant lowpass laser sweep
+        this._click(0.06, 5000, 0.014);
         this._tone({ type: 'sine', f0: jitter(112, 0.04), f1: 34, dur: 0.28, vol: 0.28, atk: 0.004 });
-        this._tone({ type: 'sawtooth', f0: jitter(460, 0.05), f1: 88, dur: 0.24, vol: 0.16, atk: 0.004, lp: 1650, lpEnd: 240, q: 3.2, sendDelay: 0.45 });
-        this._tone({ type: 'triangle', f0: jitter(310, 0.04), f1: 128, dur: 0.22, vol: 0.11, atk: 0.008, lp: 1200, sendDelay: 0.5 });
-        this._noise({ dur: 0.095, vol: 0.10, freq: 1400, freqEnd: 260, type: 'lowpass', q: 1.4 });
+        this._tone({ type: 'sawtooth', f0: jitter(460, 0.05), f1: 88, dur: 0.24, vol: 0.16, atk: 0.004, lp: 3200, lpEnd: 240, q: 3.2, sendDelay: 0.45 });
+        this._tone({ type: 'triangle', f0: jitter(310, 0.04), f1: 128, dur: 0.22, vol: 0.11, atk: 0.008, lp: 2200, sendDelay: 0.5 });
+        this._noise({ dur: 0.095, vol: 0.10, freq: 2600, freqEnd: 300, type: 'lowpass', q: 1.4 });
         break;
 
       case 'rocket':
         // Pneumatic tube thoomp + airy filtered whoosh
-        this._tone({ type: 'triangle', f0: jitter(170, 0.06), f1: 52, dur: 0.16, vol: 0.20, lp: 900 });
-        this._noise({ dur: 0.22, vol: 0.16, atk: 0.02, freq: 620, freqEnd: 1450, type: 'bandpass', q: 1.3 });
+        this._click(0.04, 3400, 0.014);
+        this._tone({ type: 'triangle', f0: jitter(170, 0.08), f1: 52, dur: 0.16, vol: 0.20, lp: 1600, lpEnd: 500 });
+        this._noise({ dur: 0.22, vol: 0.16, atk: 0.02, freq: 700, freqEnd: 2600, type: 'bandpass', q: 1.3 });
         break;
 
       case 'laser':
         // Smooth velvet dual-harmonic beam hum (filtered triangle, zero harsh beep)
-        this._tone({ type: 'triangle', f0: jitter(440, 0.04), f1: 480, dur: 0.11, vol: 0.085, atk: 0.012, lp: 1500, sendDelay: 0.25 });
-        this._tone({ type: 'sine', f0: jitter(660, 0.04), f1: 720, dur: 0.10, vol: 0.05, atk: 0.012 });
+        this._tone({ type: 'triangle', f0: jitter(440, 0.06), f1: 480, dur: 0.11, vol: 0.085, atk: 0.012, lp: 3000, sendDelay: 0.25 });
+        this._tone({ type: 'sine', f0: jitter(660, 0.06), f1: 720, dur: 0.10, vol: 0.05, atk: 0.012 });
         break;
     }
   }
@@ -303,87 +398,92 @@ export class AudioFX {
   // ==========================================================================
   hit(critLevel = 0, tag = 'normal') {
     if (tag === 'armor_res') {
-      if (!this._can('armorRes', 58)) return;
+      if (!this._can('armorRes', 70, true)) return;
       // Metallic ricochet clang when light weapons hit Heavy Armor
-      this._tone({ type: 'triangle', f0: jitter(1920, 0.08), f1: 1480, dur: 0.048, vol: 0.07, lp: 4200 });
+      this._tone({ type: 'triangle', f0: jitter(1920, 0.08), f1: 1480, dur: 0.048, vol: 0.07, lp: 6500 });
       this._tone({ type: 'sine', f0: jitter(3100, 0.06), f1: 2450, dur: 0.038, vol: 0.045 });
       return;
     }
     if (tag === 'meatshot') {
-      if (!this._can('meatshot', 65)) return;
+      if (!this._can('meatshot', 70, true)) return;
       // Punchy close-range shotgun bass thump + mid crunch
       this._tone({ type: 'sine', f0: jitter(102, 0.08), f1: 36, dur: 0.095, vol: 0.14 });
-      this._noise({ dur: 0.06, vol: 0.09, freq: 1100, freqEnd: 380, type: 'bandpass', q: 1.4 });
+      this._noise({ dur: 0.06, vol: 0.09, freq: 1800, freqEnd: 420, type: 'bandpass', q: 1.2 });
       return;
     }
     if (tag === 'armor_pierce') {
-      if (!this._can('armorPierce', 60)) return;
+      if (!this._can('armorPierce', 70, true)) return;
       // Crunchy armor-crack confirming AP penetration
-      this._tone({ type: 'sawtooth', f0: jitter(330, 0.08), f1: 88, dur: 0.075, vol: 0.095, lp: 1800 });
-      this._noise({ dur: 0.055, vol: 0.08, freq: 1450, freqEnd: 460, type: 'bandpass', q: 1.8 });
+      this._tone({ type: 'sawtooth', f0: jitter(330, 0.08), f1: 88, dur: 0.075, vol: 0.095, lp: 3200, lpEnd: 700 });
+      this._noise({ dur: 0.055, vol: 0.08, freq: 2200, freqEnd: 460, type: 'bandpass', q: 1.8 });
     } else if (tag === 'shield_melt') {
-      if (!this._can('shieldMelt', 58)) return;
+      if (!this._can('shieldMelt', 70, true)) return;
       // Plasma shield overload shimmer
-      this._tone({ type: 'triangle', f0: jitter(1120, 0.06), f1: 580, dur: 0.068, vol: 0.075, lp: 2800, sendDelay: 0.22 });
+      this._tone({ type: 'triangle', f0: jitter(1120, 0.06), f1: 580, dur: 0.068, vol: 0.075, lp: 4800, sendDelay: 0.22 });
     }
     if (critLevel >= 2) {
-      if (!this._can('hypercrit', 65)) return;
-      this._tone({ type: 'triangle', f0: jitter(880, 0.05), f1: 1320, dur: 0.10, vol: 0.11, lp: 3200, sendDelay: 0.3 });
+      if (!this._can('hypercrit', 75, true)) return;
+      this._click(0.04, 6000);
+      this._tone({ type: 'triangle', f0: jitter(880, 0.05), f1: 1320, dur: 0.10, vol: 0.11, lp: 5500, sendDelay: 0.3 });
       this._tone({ type: 'sine', f0: 1320, f1: 1760, dur: 0.12, vol: 0.08, delay: 0.025 });
     } else if (critLevel === 1) {
-      if (!this._can('crit', 55)) return;
-      this._tone({ type: 'triangle', f0: jitter(660, 0.07), f1: 880, dur: 0.065, vol: 0.085, lp: 2400 });
+      if (!this._can('crit', 70, true)) return;
+      this._click(0.03, 5500, 0.01);
+      this._tone({ type: 'triangle', f0: jitter(660, 0.09), f1: 880, dur: 0.065, vol: 0.085, lp: 4500 });
     } else if (tag === 'normal' || tag === 'swarm_shred' || tag === 'shield_res') {
-      if (!this._can('hit', 52)) return;
-      // Soft impact thud
-      this._tone({ type: 'sine', f0: jitter(175, 0.12), f1: 78, dur: 0.032, vol: 0.048 });
+      if (!this._can('hit', 75, true)) return;
+      // Soft impact thud with a tiny tick so it reads under the music
+      this._click(0.018, 3600, 0.008);
+      this._tone({ type: 'sine', f0: jitter(175, 0.15), f1: 78, dur: 0.032, vol: 0.048 });
     }
   }
 
   ricochet() {
-    if (!this._can('ricochet', 65)) return;
+    if (!this._can('ricochet', 80, true)) return;
     this._tone({ type: 'sine', f0: jitter(1760, 0.1), f1: 2640, dur: 0.055, vol: 0.06, sendDelay: 0.22 });
   }
 
   clusterPop() {
-    if (!this._can('clusterPop', 35)) return;
+    if (!this._can('clusterPop', 50, true)) return;
     this._tone({ type: 'sine', f0: jitter(145, 0.12), f1: 38, dur: 0.13, vol: 0.12 });
-    this._noise({ dur: 0.11, vol: 0.10, freq: 1100, freqEnd: 240, type: 'lowpass', q: 0.9 });
+    this._noise({ dur: 0.11, vol: 0.10, freq: 2200, freqEnd: 260, type: 'lowpass', q: 0.9 });
   }
 
   kill(combo = 1) {
-    if (!this._can('kill', 55)) return;
+    if (!this._can('kill', 70, true)) return;
     // Soft muted pentatonic pluck (subtle & musical even during huge horde clears)
     const note = PENTATONIC[Math.min(PENTATONIC.length - 1, Math.floor(combo / 4))];
-    this._tone({ type: 'triangle', f0: note, f1: note * 1.01, dur: 0.085, vol: 0.065, lp: 1500, sendDelay: 0.22 });
+    this._tone({ type: 'triangle', f0: note, f1: note * 1.01, dur: 0.085, vol: 0.065, lp: 3000, lpEnd: 1200, sendDelay: 0.22 });
   }
 
   coin() {
-    if (!this._can('coin', 65)) return;
+    if (!this._can('coin', 80, true)) return;
     this._tone({ type: 'sine', f0: jitter(1174.66, 0.04), f1: 1567.98, dur: 0.07, vol: 0.05, sendDelay: 0.18 });
   }
 
   gateTick(tier = 1) {
     if (!this._can('gateTick', 60)) return;
     const note = PENTATONIC[Math.min(PENTATONIC.length - 1, tier)];
-    this._tone({ type: 'triangle', f0: note, f1: note * 1.12, dur: 0.09, vol: 0.11, lp: 2400, sendDelay: 0.35 });
+    this._tone({ type: 'triangle', f0: note, f1: note * 1.12, dur: 0.09, vol: 0.11, lp: 4200, sendDelay: 0.35 });
   }
 
   gateClaim() {
     if (!this._can('gateClaim', 120)) return;
     const notes = [440, 587.33, 880];
     notes.forEach((f, idx) => {
-      this._tone({ type: 'triangle', f0: f, f1: f * 1.005, dur: 0.24, vol: 0.13, delay: idx * 0.05, lp: 2600, sendDelay: 0.45 });
+      this._tone({ type: 'triangle', f0: f, f1: f * 1.005, dur: 0.24, vol: 0.13, delay: idx * 0.05, lp: 4800, sendDelay: 0.45 });
     });
   }
 
   explode(big = false) {
-    if (!this._can(big ? 'explodeBig' : 'explode', big ? 100 : 65)) return;
+    if (!this._can(big ? 'explodeBig' : 'explode', big ? 100 : 65, !big)) return;
+    if (big) this.duckMusic(0.45, 0.08, 0.45);
+    this._click(big ? 0.08 : 0.05, 3000, big ? 0.02 : 0.014);
     this._tone({ type: 'sine', f0: big ? 98 : 118, f1: 24, dur: big ? 0.46 : 0.24, vol: big ? 0.32 : 0.18 });
     this._noise({
       dur: big ? 0.48 : 0.24,
       vol: big ? 0.28 : 0.16,
-      freq: big ? 820 : 1150,
+      freq: big ? 2400 : 2800,
       freqEnd: 140,
       type: 'lowpass',
       q: 0.9,
@@ -398,21 +498,23 @@ export class AudioFX {
 
   overdrive() {
     if (!this._can('overdrive', 300)) return;
-    this._tone({ type: 'sawtooth', f0: 73.42, f1: 293.66, dur: 0.42, vol: 0.18, lp: 1400, lpEnd: 3200, sendDelay: 0.4 });
+    this.duckMusic(0.4, 0.1, 0.5);
+    this._tone({ type: 'sawtooth', f0: 73.42, f1: 293.66, dur: 0.42, vol: 0.18, lp: 1800, lpEnd: 5000, sendDelay: 0.4 });
     [293.66, 440, 587.33, 880].forEach((f, i) => {
-      this._tone({ type: 'triangle', f0: f, dur: 0.32, vol: 0.11, delay: i * 0.045, lp: 2800, sendDelay: 0.45 });
+      this._tone({ type: 'triangle', f0: f, dur: 0.32, vol: 0.11, delay: i * 0.045, lp: 4800, sendDelay: 0.45 });
     });
   }
 
   levelUp() {
     if (!this._can('lvl', 180)) return;
     [293.66, 440, 587.33, 659.25, 880].forEach((f, idx) => {
-      this._tone({ type: 'triangle', f0: f, dur: 0.28, vol: 0.13, delay: idx * 0.055, lp: 2800, sendDelay: 0.5 });
+      this._tone({ type: 'triangle', f0: f, dur: 0.28, vol: 0.13, delay: idx * 0.055, lp: 4800, sendDelay: 0.5 });
     });
   }
 
   bossWarn() {
     if (!this._can('bossWarn', 500)) return;
+    this.duckMusic(0.55, 0.8, 0.6);
     // Deep cinematic brass horn swell (filtered sawtooth, not raw buzz)
     for (let i = 0; i < 2; i++) {
       this._tone({ type: 'sawtooth', f0: 110, f1: 108, dur: 0.42, vol: 0.18, atk: 0.04, delay: i * 0.48, lp: 650, lpEnd: 320, sendDelay: 0.45 });
@@ -422,12 +524,14 @@ export class AudioFX {
 
   bossPhase() {
     if (!this._can('bossPhase', 300)) return;
+    this.duckMusic(0.5, 0.15, 0.6);
     this._tone({ type: 'sawtooth', f0: 146.83, f1: 55, dur: 0.48, vol: 0.22, lp: 900, lpEnd: 220 });
     this._noise({ dur: 0.42, vol: 0.22, freq: 950, freqEnd: 160, type: 'lowpass' });
   }
 
   hurt() {
     if (!this._can('hurt', 110)) return;
+    this.duckMusic(0.25, 0.03, 0.25);
     this._tone({ type: 'triangle', f0: 140, f1: 52, dur: 0.12, vol: 0.16, lp: 650 });
     this._noise({ dur: 0.07, vol: 0.10, freq: 700, freqEnd: 200, type: 'lowpass' });
   }
@@ -442,7 +546,7 @@ export class AudioFX {
 
   merge() {
     if (!this._can('merge', 200)) return;
-    this._tone({ type: 'triangle', f0: 392, f1: 587.33, dur: 0.18, vol: 0.13, lp: 2400, sendDelay: 0.4 });
+    this._tone({ type: 'triangle', f0: 392, f1: 587.33, dur: 0.18, vol: 0.13, lp: 4200, sendDelay: 0.4 });
     this._tone({ type: 'sine', f0: 587.33, f1: 880, dur: 0.22, vol: 0.11, delay: 0.07, sendDelay: 0.4 });
   }
 
@@ -453,10 +557,18 @@ export class AudioFX {
     if (!this.musicOn || this.muted || !playing || !this.ctx || this.ctx.state !== 'running') return;
     // 16th-note grid: ~122 BPM normal, ~132 BPM boss, ~144 BPM overdrive
     const stepDur = overdrive ? 0.104 : hasBoss ? 0.113 : 0.123;
-    this.beatTimer += dt;
-    if (this.beatTimer < stepDur) return;
-    this.beatTimer -= stepDur;
+    const now = this.ctx.currentTime;
+    // Resync after a pause, tab switch or long hitch instead of firing a burst of late notes
+    if (this.nextNoteTime < now - 0.05) this.nextNoteTime = now + 0.03;
+    // Lookahead scheduler: queue every step that falls inside the window at its exact
+    // audio-clock time, so timing no longer depends on when animation frames land
+    while (this.nextNoteTime < now + LOOKAHEAD) {
+      this._musicStep(this.nextNoteTime, stepDur, overdrive, hasBoss);
+      this.nextNoteTime += stepDur;
+    }
+  }
 
+  _musicStep(at, stepDur, overdrive, hasBoss) {
     const totalStep = this.beatStep++ % 64;
     const bar = (totalStep >> 4) & 3;  // 0..3
     const step = totalStep & 15;       // 0..15 (16th notes in bar)
@@ -465,14 +577,14 @@ export class AudioFX {
 
     // 1. Punchy 4-on-the-floor Kick (beats 0, 4, 8, 12 + syncopated 14 on Boss/Overdrive)
     if (step % 4 === 0 || ((hasBoss || overdrive) && step === 14)) {
-      this._tone({ type: 'sine', f0: 132, f1: 42, dur: 0.11, vol: 0.22, atk: 0.002, bus: 'music' });
-      this._noise({ dur: 0.012, vol: 0.04, freq: 1800, type: 'bandpass', bus: 'music' });
+      this._tone({ type: 'sine', f0: 132, f1: 42, dur: 0.11, vol: 0.22, atk: 0.002, bus: 'music', at });
+      this._noise({ dur: 0.012, vol: 0.04, freq: 1800, type: 'bandpass', bus: 'music', at });
     }
 
     // 2. Crisp Snare on beats 2 & 4 (steps 4, 12)
     if (step === 4 || step === 12) {
-      this._tone({ type: 'triangle', f0: 195, f1: 110, dur: 0.08, vol: 0.11, bus: 'music' });
-      this._noise({ dur: 0.10, vol: 0.12, freq: 2100, freqEnd: 1200, type: 'highpass', bus: 'music' });
+      this._tone({ type: 'triangle', f0: 195, f1: 110, dur: 0.08, vol: 0.11, bus: 'music', at });
+      this._noise({ dur: 0.10, vol: 0.12, freq: 2100, freqEnd: 1200, type: 'highpass', bus: 'music', at });
     }
 
     // 3. Soft Shuffling Hi-Hats (off-beat 8ths, or 16ths in intense combat)
@@ -484,6 +596,7 @@ export class AudioFX {
         freq: 7200,
         type: 'highpass',
         bus: 'music',
+        at,
       });
     }
 
@@ -500,6 +613,7 @@ export class AudioFX {
         lpEnd: 170,
         q: 2.2,
         bus: 'music',
+        at,
       });
     }
 
@@ -512,9 +626,10 @@ export class AudioFX {
         dur: stepDur * 1.6,
         vol: overdrive ? 0.06 : hasBoss ? 0.048 : 0.032,
         atk: 0.008,
-        lp: overdrive ? 2400 : 1650,
+        lp: overdrive ? 3600 : 2600,
         lpEnd: 480,
         bus: 'music',
+        at,
         sendDelay: 0.35,
       });
     }
