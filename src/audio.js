@@ -467,12 +467,30 @@ export class AudioFX {
     this._tone({ type: 'triangle', f0: note, f1: note * 1.12, dur: 0.09, vol: 0.11, lp: 4200, sendDelay: 0.35 });
   }
 
-  gateClaim() {
+  // rar = weapon rarity index for weapon gates (-1 for stat gates). Rare+ weapons get a flourish,
+  // Legendary+ a full fanfare with a sub drop.
+  gateClaim(rar = -1) {
     if (!this._can('gateClaim', 120)) return;
     const notes = [440, 587.33, 880];
     notes.forEach((f, idx) => {
       this._tone({ type: 'triangle', f0: f, f1: f * 1.005, dur: 0.24, vol: 0.13, delay: idx * 0.05, lp: 4800, sendDelay: 0.45 });
     });
+    if (rar >= 2) {
+      // Rare / Epic: sparkle run above the chord
+      const run = rar >= 3 ? [1174.66, 1396.9, 1760, 2349.3] : [1174.66, 1760];
+      run.forEach((f, i) => {
+        this._tone({ type: 'sine', f0: f, dur: 0.18, vol: 0.05, delay: 0.16 + i * 0.05, sendDelay: 0.5 });
+      });
+    }
+    if (rar >= 4) {
+      // Legendary and above: duck music, sub drop and a sustained bright power chord
+      this.duckMusic(0.5, 0.5, 0.7);
+      this._tone({ type: 'sine', f0: 110, f1: 40, dur: 0.6, vol: 0.22 });
+      [293.66, 440, 587.33, 739.99].forEach((f) => {
+        this._tone({ type: 'sawtooth', f0: f, dur: 0.7, vol: 0.045, atk: 0.03, delay: 0.32, lp: 3800, lpEnd: 1200, sendDelay: 0.5 });
+      });
+      this._noise({ dur: 0.6, vol: 0.04, atk: 0.15, freq: 8500, type: 'highpass', delay: 0.3 });
+    }
   }
 
   explode(big = false) {
@@ -548,6 +566,124 @@ export class AudioFX {
     if (!this._can('merge', 200)) return;
     this._tone({ type: 'triangle', f0: 392, f1: 587.33, dur: 0.18, vol: 0.13, lp: 4200, sendDelay: 0.4 });
     this._tone({ type: 'sine', f0: 587.33, f1: 880, dur: 0.22, vol: 0.11, delay: 0.07, sendDelay: 0.4 });
+  }
+
+  // ==========================================================================
+  // Perk effects, pickups, progression & UI
+  // ==========================================================================
+  // Tesla Arc: short electric crackle + buzzy zap
+  chainZap() {
+    if (!this._can('chainZap', 90, true)) return;
+    this._click(0.035, 6500, 0.01);
+    this._tone({ type: 'sawtooth', f0: jitter(1400, 0.15), f1: 420, dur: 0.07, vol: 0.05, lp: 5200, lpEnd: 1400, q: 4 });
+    this._noise({ dur: 0.06, vol: 0.06, freq: jitter(3800, 0.2), freqEnd: 1600, type: 'bandpass', q: 3.5 });
+    this._noise({ dur: 0.03, vol: 0.04, freq: jitter(5200, 0.2), type: 'bandpass', q: 5, delay: 0.035 });
+  }
+
+  // Micro-Missiles: twin tube pop + rising airy whoosh
+  missileLaunch() {
+    if (!this._can('missile', 120, true)) return;
+    this._click(0.03, 3200, 0.012);
+    this._tone({ type: 'triangle', f0: jitter(220, 0.1), f1: 520, dur: 0.12, vol: 0.06, lp: 2600 });
+    this._noise({ dur: 0.18, vol: 0.07, atk: 0.015, freq: 900, freqEnd: 3400, type: 'bandpass', q: 1.6 });
+  }
+
+  // Singularity Core: deep reversed "suck" pulling inward
+  vortex() {
+    if (!this._can('vortex', 250)) return;
+    this._noise({ dur: 0.55, vol: 0.11, atk: 0.25, freq: 3200, freqEnd: 260, type: 'bandpass', q: 2.2 });
+    this._tone({ type: 'sine', f0: 240, f1: 48, dur: 0.6, vol: 0.14, atk: 0.2 });
+    this._tone({ type: 'triangle', f0: 720, f1: 180, dur: 0.5, vol: 0.04, atk: 0.15, lp: 2400, sendDelay: 0.35 });
+  }
+
+  // Sector Warp deploy: rising hyperspace sweep resolving into a bright chord
+  warp() {
+    if (!this._can('warp', 500)) return;
+    this.duckMusic(0.6, 0.5, 0.8);
+    this._noise({ dur: 0.7, vol: 0.12, atk: 0.4, freq: 300, freqEnd: 6000, type: 'bandpass', q: 1.4 });
+    this._tone({ type: 'sawtooth', f0: 55, f1: 440, dur: 0.7, vol: 0.12, atk: 0.3, lp: 600, lpEnd: 5000, sendDelay: 0.3 });
+    [587.33, 880, 1174.66].forEach((f, i) => {
+      this._tone({ type: 'triangle', f0: f, dur: 0.45, vol: 0.09, delay: 0.62 + i * 0.03, lp: 5000, sendDelay: 0.5 });
+    });
+    this._click(0.06, 4000, 0.02);
+  }
+
+  // Power-up pickup: bright two-note grab, distinct from gate claims and coins
+  powerUp() {
+    if (!this._can('powerUp', 120)) return;
+    this._click(0.03, 6000, 0.01);
+    this._tone({ type: 'square', f0: 659.25, f1: 659.25, dur: 0.09, vol: 0.05, lp: 3800 });
+    this._tone({ type: 'square', f0: 987.77, f1: 1318.5, dur: 0.16, vol: 0.05, delay: 0.07, lp: 4800, sendDelay: 0.35 });
+  }
+
+  // Achievement unlocked: ascending major sparkle fanfare
+  achievement() {
+    if (!this._can('achievement', 600)) return;
+    this.duckMusic(0.35, 0.4, 0.6);
+    [587.33, 739.99, 880, 1174.66].forEach((f, i) => {
+      this._tone({ type: 'triangle', f0: f, dur: 0.3, vol: 0.1, delay: i * 0.07, lp: 6000, sendDelay: 0.5 });
+    });
+    this._tone({ type: 'sine', f0: 2349.3, f1: 2637, dur: 0.5, vol: 0.04, delay: 0.3, sendDelay: 0.6 });
+    this._noise({ dur: 0.4, vol: 0.03, atk: 0.1, freq: 8000, type: 'highpass', delay: 0.28 });
+  }
+
+  // Game over: low impact, then a slow falling minor phrase
+  gameOver() {
+    if (!this._can('gameOver', 1000)) return;
+    this.duckMusic(0.95, 2.5, 1.0);
+    this._tone({ type: 'sine', f0: 90, f1: 28, dur: 0.9, vol: 0.3 });
+    this._noise({ dur: 0.7, vol: 0.16, freq: 1600, freqEnd: 120, type: 'lowpass' });
+    [440, 349.23, 293.66, 220].forEach((f, i) => {
+      this._tone({ type: 'triangle', f0: f, f1: f * 0.985, dur: 0.55, vol: 0.1, atk: 0.02, delay: 0.35 + i * 0.28, lp: 2200, lpEnd: 700, sendDelay: 0.5 });
+    });
+  }
+
+  // Level-up draft opens: soft whoosh then one tick per card dealt; a shimmer when a card synergizes
+  draftOpen(cards = 3, synergy = false) {
+    if (!this._can('draftOpen', 300)) return;
+    const d0 = 0.28; // let the level-up chime land first
+    this._noise({ dur: 0.22, vol: 0.06, atk: 0.08, freq: 600, freqEnd: 3000, type: 'bandpass', q: 1.2, delay: d0 });
+    for (let i = 0; i < cards; i++) {
+      this._tone({ type: 'triangle', f0: 1046.5 + i * 130, dur: 0.05, vol: 0.05, delay: d0 + 0.12 + i * 0.06, lp: 5000 });
+    }
+    if (synergy) {
+      const t = d0 + 0.14 + cards * 0.06;
+      this._tone({ type: 'sine', f0: 1760, f1: 2349.3, dur: 0.35, vol: 0.05, delay: t, sendDelay: 0.6 });
+      this._noise({ dur: 0.3, vol: 0.025, atk: 0.06, freq: 9000, type: 'highpass', delay: t });
+    }
+  }
+
+  // Draft card chosen: confident confirm
+  draftPick() {
+    if (!this._can('draftPick', 120)) return;
+    this._click(0.04, 4500, 0.012);
+    this._tone({ type: 'triangle', f0: 587.33, dur: 0.12, vol: 0.09, lp: 4200 });
+    this._tone({ type: 'triangle', f0: 880, dur: 0.18, vol: 0.08, delay: 0.06, lp: 4200, sendDelay: 0.35 });
+  }
+
+  // Menu / button click: tiny tactile tick
+  uiClick() {
+    if (!this._can('uiClick', 40)) return;
+    this._click(0.035, 5000, 0.008);
+    this._tone({ type: 'sine', f0: 1800, f1: 1400, dur: 0.03, vol: 0.035 });
+  }
+
+  // Armory / Ascension purchase: register "ka-ching"
+  uiBuy() {
+    if (!this._can('uiBuy', 80)) return;
+    this._click(0.04, 5500, 0.01);
+    this._tone({ type: 'square', f0: 1318.5, dur: 0.06, vol: 0.04, lp: 5000 });
+    this._tone({ type: 'square', f0: 1760, dur: 0.14, vol: 0.04, delay: 0.05, lp: 5500, sendDelay: 0.3 });
+  }
+
+  // Ascension: huge rising chord swell
+  ascend() {
+    if (!this._can('ascend', 800)) return;
+    this._tone({ type: 'sawtooth', f0: 73.42, f1: 146.83, dur: 1.0, vol: 0.12, atk: 0.3, lp: 500, lpEnd: 3000 });
+    [293.66, 440, 587.33, 880, 1174.66].forEach((f, i) => {
+      this._tone({ type: 'triangle', f0: f, dur: 0.8, vol: 0.08, atk: 0.05, delay: 0.25 + i * 0.09, lp: 5500, sendDelay: 0.55 });
+    });
+    this._noise({ dur: 0.9, vol: 0.04, atk: 0.4, freq: 7000, type: 'highpass', delay: 0.2 });
   }
 
   // ==========================================================================
