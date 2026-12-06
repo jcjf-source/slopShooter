@@ -27,8 +27,9 @@ const jitter = (v, pct = 0.06) => v * (1 + (Math.random() * 2 - 1) * pct);
 const MASTER_GAIN = 0.6;
 // Music lookahead scheduler: how far ahead notes are queued on the audio clock
 const LOOKAHEAD = 0.15;
-// Max simultaneous low-priority SFX voices (shots, hits, kills, coins...)
-const SPAM_VOICE_CAP = 28;
+// Max simultaneous low-priority SFX voices, split so horde explosions never mute the player's own gun
+const WEAPON_VOICE_CAP = 12;
+const WORLD_VOICE_CAP = 22;
 // Repetition attenuation: heat decays with this time constant (seconds)
 const REP_TAU = 0.3;
 
@@ -37,7 +38,10 @@ export class AudioFX {
     this.ctx = null;
     this.master = null;
     this.sfxBus = null;
+    this.panLeft = null;
+    this.panRight = null;
     this.musicBus = null;
+    this.musicFilter = null;
     this.musicDuck = null;
     this.delayIn = null;
     this.muted = false;
@@ -48,10 +52,11 @@ export class AudioFX {
     this.samples = new Map();
     this.beatStep = 0;
     this.nextNoteTime = 0;
-    // Per-trigger state set by _can(): volume scale + whether voices count toward the spam cap
+    // Per-trigger state set by _can(): volume scale + split spam pool ('weapon' | 'world' | false)
     this._volScale = 1;
-    this._spam = false;
-    this._spamVoices = 0;
+    this._spamPool = false;
+    this._weaponVoices = 0;
+    this._worldVoices = 0;
   }
 
   unlock() {
@@ -97,8 +102,23 @@ export class AudioFX {
       this.sfxBus = ctx.createGain();
       this.sfxBus.gain.value = 0.85;
 
+      // Fixed stereo lane panners (Left Combat Horde vs Right Upgrade Gates) — zero per-sound GC!
+      if (ctx.createStereoPanner) {
+        this.panLeft = ctx.createStereoPanner();
+        this.panLeft.pan.value = -0.28;
+        this.panLeft.connect(this.sfxBus);
+        this.panRight = ctx.createStereoPanner();
+        this.panRight.pan.value = 0.34;
+        this.panRight.connect(this.sfxBus);
+      }
+
       this.musicBus = ctx.createGain();
       this.musicBus.gain.value = 0.42;
+
+      this.musicFilter = ctx.createBiquadFilter();
+      this.musicFilter.type = 'lowpass';
+      this.musicFilter.frequency.value = 18000;
+      this.musicFilter.Q.value = 0.85;
 
       this.musicDuck = ctx.createGain();
       this.musicDuck.gain.value = 1;
@@ -125,7 +145,8 @@ export class AudioFX {
 
       this.sfxBus.connect(sfxComp);
       this.musicBus.connect(musicComp);
-      musicComp.connect(this.musicDuck);
+      musicComp.connect(this.musicFilter);
+      this.musicFilter.connect(this.musicDuck);
 
       sfxComp.connect(limiter);
       this.musicDuck.connect(limiter);
@@ -209,11 +230,13 @@ export class AudioFX {
     const now = performance.now();
     const prev = this.last.get(key) || 0;
     if (now - prev < cdMs) return false;
-    if (spam && this._spamVoices >= SPAM_VOICE_CAP) return false;
+    const pool = spam === 'weapon' ? 'weapon' : spam ? 'world' : false;
+    if (pool === 'weapon' && this._weaponVoices >= WEAPON_VOICE_CAP) return false;
+    if (pool === 'world' && this._worldVoices >= WORLD_VOICE_CAP) return false;
     this.last.set(key, now);
 
-    this._spam = spam;
-    if (spam) {
+    this._spamPool = pool;
+    if (pool) {
       const dtS = prev ? (now - prev) / 1000 : 10;
       const h = (this.heat.get(key) || 0) * Math.exp(-dtS / REP_TAU) + 1;
       this.heat.set(key, h);
@@ -227,9 +250,21 @@ export class AudioFX {
   }
 
   _track(node) {
-    if (!this._spam) return;
-    this._spamVoices++;
-    node.onended = () => { this._spamVoices = Math.max(0, this._spamVoices - 1); };
+    const pool = this._spamPool;
+    if (!pool) return;
+    if (pool === 'weapon') {
+      this._weaponVoices++;
+      node.onended = () => { this._weaponVoices = Math.max(0, this._weaponVoices - 1); };
+    } else {
+      this._worldVoices++;
+      node.onended = () => { this._worldVoices = Math.max(0, this._worldVoices - 1); };
+    }
+  }
+
+  _sfxDest(pan = 0) {
+    if (pan < -0.05 && this.panLeft) return this.panLeft;
+    if (pan > 0.05 && this.panRight) return this.panRight;
+    return this.sfxBus;
   }
 
   // Zero-click filtered oscillator voice. `at` = absolute audio-clock start time (music scheduler).
@@ -247,6 +282,7 @@ export class AudioFX {
     q = 1,
     bus = 'sfx',
     sendDelay = 0,
+    pan = 0,
   }) {
     const ctx = this.ctx;
     const t = (at || ctx.currentTime) + delay;
@@ -277,7 +313,7 @@ export class AudioFX {
     }
 
     node.connect(g);
-    g.connect(bus === 'music' ? this.musicBus : this.sfxBus);
+    g.connect(bus === 'music' ? this.musicBus : this._sfxDest(pan));
     if (sendDelay > 0 && this.delayIn) {
       const send = ctx.createGain();
       send.gain.value = sendDelay;
@@ -302,6 +338,7 @@ export class AudioFX {
     delay = 0,
     at = 0,
     bus = 'sfx',
+    pan = 0,
   }) {
     if (!this.noiseBuf) return;
     const ctx = this.ctx;
@@ -327,7 +364,7 @@ export class AudioFX {
 
     src.connect(flt);
     flt.connect(g);
-    g.connect(bus === 'music' ? this.musicBus : this.sfxBus);
+    g.connect(bus === 'music' ? this.musicBus : this._sfxDest(pan));
 
     if (bus !== 'music') this._track(src);
     src.start(t, offset, dur + 0.02);
@@ -343,7 +380,7 @@ export class AudioFX {
   // ==========================================================================
   shoot(weaponId) {
     const cd = weaponId === 'machinegun' ? 58 : weaponId === 'laser' ? 95 : 65;
-    if (!this._can('shoot_' + weaponId, cd, true)) return;
+    if (!this._can('shoot_' + weaponId, cd, 'weapon')) return;
     if (this._playSample('shoot_' + weaponId, 0.42)) return;
 
     switch (weaponId) {
@@ -451,9 +488,9 @@ export class AudioFX {
 
   kill(combo = 1) {
     if (!this._can('kill', 70, true)) return;
-    // Soft muted pentatonic pluck (subtle & musical even during huge horde clears)
+    // Soft muted pentatonic pluck (subtle & musical even during huge horde clears, panned left toward Combat Deck)
     const note = PENTATONIC[Math.min(PENTATONIC.length - 1, Math.floor(combo / 4))];
-    this._tone({ type: 'triangle', f0: note, f1: note * 1.01, dur: 0.085, vol: 0.065, lp: 3000, lpEnd: 1200, sendDelay: 0.22 });
+    this._tone({ type: 'triangle', f0: note, f1: note * 1.01, dur: 0.085, vol: 0.065, lp: 3000, lpEnd: 1200, sendDelay: 0.22, pan: -0.25 });
   }
 
   coin() {
@@ -461,10 +498,54 @@ export class AudioFX {
     this._tone({ type: 'sine', f0: jitter(1174.66, 0.04), f1: 1567.98, dur: 0.07, vol: 0.05, sendDelay: 0.18 });
   }
 
+  // Rising mechanical ratchet as bullets charge a Right-Lane Gate (0..1 progress)
+  gatePump(progress = 0.5) {
+    if (!this._can('gatePump', 65, 'world')) return;
+    const f = 460 + Math.min(1, Math.max(0, progress)) * 520;
+    this._tone({ type: 'triangle', f0: jitter(f, 0.04), f1: f * 1.12, dur: 0.036, vol: 0.055, lp: 3600, pan: 0.34 });
+  }
+
   gateTick(tier = 1) {
     if (!this._can('gateTick', 60)) return;
     const note = PENTATONIC[Math.min(PENTATONIC.length - 1, tier)];
-    this._tone({ type: 'triangle', f0: note, f1: note * 1.12, dur: 0.09, vol: 0.11, lp: 4200, sendDelay: 0.35 });
+    this._tone({ type: 'triangle', f0: note, f1: note * 1.12, dur: 0.09, vol: 0.11, lp: 4200, sendDelay: 0.35, pan: 0.34 });
+  }
+
+  // Slot-machine jackpot sparkle when a weapon gate evolves to a higher rarity!
+  gateRarityUp(rar = 1) {
+    if (!this._can('gateRarityUp', 140)) return;
+    const base = 523.25 * Math.pow(1.12, Math.min(5, rar));
+    [base, base * 1.25, base * 1.5, base * 2.0].forEach((f, i) => {
+      this._tone({ type: 'triangle', f0: f, dur: 0.16, vol: 0.095, delay: i * 0.042, lp: 5500, sendDelay: 0.45, pan: 0.34 });
+    });
+  }
+
+  // Escalating heavy metallic crack when Siege Colossus armor breaks (stage 1..4)
+  armorBreak(stage = 1) {
+    if (!this._can('armorBreak', 120)) return;
+    this.duckMusic(0.32, 0.05, 0.3);
+    const pitch = 1 + (stage - 1) * 0.18;
+    this._click(0.08, 4200 * pitch, 0.02);
+    this._tone({ type: 'sawtooth', f0: 210 * pitch, f1: 58, dur: 0.24, vol: 0.16, lp: 2400, lpEnd: 320, pan: -0.25 });
+    this._noise({ dur: 0.22, vol: 0.17, freq: 2600 * pitch, freqEnd: 280, type: 'bandpass', q: 1.4, pan: -0.25 });
+    if (stage >= 3) {
+      this._tone({ type: 'triangle', f0: 880 * pitch, f1: 1320 * pitch, dur: 0.18, vol: 0.08, delay: 0.04, sendDelay: 0.4, pan: -0.25 });
+    }
+  }
+
+  // Industrial twin-tone warning klaxon when Siege Colossus halts for its 3-missile salvo
+  colossusSalvoWarn() {
+    if (!this._can('colossusSalvo', 450)) return;
+    for (let i = 0; i < 2; i++) {
+      this._tone({ type: 'sawtooth', f0: 311.13, f1: 293.66, dur: 0.14, vol: 0.13, atk: 0.01, delay: i * 0.18, lp: 1500, lpEnd: 700, pan: -0.28 });
+    }
+  }
+
+  // Crisp electric capacitor-ready chime when Overdrive reaches 100%
+  overdriveReady() {
+    if (!this._can('odReady', 600)) return;
+    this._tone({ type: 'sine', f0: 587.33, f1: 880, dur: 0.14, vol: 0.11, sendDelay: 0.35 });
+    this._tone({ type: 'triangle', f0: 1174.66, f1: 1760, dur: 0.22, vol: 0.09, delay: 0.07, lp: 5500, sendDelay: 0.45 });
   }
 
   // rar = weapon rarity index for weapon gates (-1 for stat gates). Rare+ weapons get a flourish,
@@ -473,7 +554,7 @@ export class AudioFX {
     if (!this._can('gateClaim', 120)) return;
     const notes = [440, 587.33, 880];
     notes.forEach((f, idx) => {
-      this._tone({ type: 'triangle', f0: f, f1: f * 1.005, dur: 0.24, vol: 0.13, delay: idx * 0.05, lp: 4800, sendDelay: 0.45 });
+      this._tone({ type: 'triangle', f0: f, f1: f * 1.005, dur: 0.24, vol: 0.13, delay: idx * 0.05, lp: 4800, sendDelay: 0.45, pan: 0.34 });
     });
     if (rar >= 2) {
       // Rare / Epic: sparkle run above the chord
@@ -687,43 +768,60 @@ export class AudioFX {
   }
 
   // ==========================================================================
-  // Driving 4-Bar D-Minor Electronic Action Music Loop
+  // Driving 4-Bar D-Minor Electronic Action Music Loop (Dynamic State Machine)
   // ==========================================================================
-  updateMusic(dt, playing, overdrive, hasBoss) {
-    if (!this.musicOn || this.muted || !playing || !this.ctx || this.ctx.state !== 'running') return;
-    // 16th-note grid: ~122 BPM normal, ~132 BPM boss, ~144 BPM overdrive
-    const stepDur = overdrive ? 0.104 : hasBoss ? 0.113 : 0.123;
+  updateMusic(dt, playing, overdrive, hasBoss, opts = {}) {
+    if (!this.musicOn || this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const draft = !!opts.draft;
+    if (!playing && !draft) return;
+
+    const danger = opts.danger || 0;
+    const bossPhase = opts.bossPhase || (hasBoss ? 1 : 0);
+    const hasColossus = !!opts.hasColossus;
     const now = this.ctx.currentTime;
+
+    // Smooth lowpass muffle during Drafts (420 Hz) and Danger / Last Stand (480..2200 Hz)
+    if (this.musicFilter) {
+      const targetFreq = draft
+        ? 420
+        : danger > 0.35
+          ? Math.max(480, 14000 - danger * 13000)
+          : 18000;
+      this.musicFilter.frequency.setTargetAtTime(targetFreq, now, 0.09);
+    }
+
+    // 16th-note grid: ~122 BPM normal, ~132 BPM boss/colossus, ~144 BPM overdrive or Boss Phase 3
+    const intense = hasBoss || hasColossus;
+    const stepDur = (overdrive || bossPhase >= 3) ? 0.104 : intense ? 0.113 : 0.123;
     // Resync after a pause, tab switch or long hitch instead of firing a burst of late notes
     if (this.nextNoteTime < now - 0.05) this.nextNoteTime = now + 0.03;
-    // Lookahead scheduler: queue every step that falls inside the window at its exact
-    // audio-clock time, so timing no longer depends on when animation frames land
     while (this.nextNoteTime < now + LOOKAHEAD) {
-      this._musicStep(this.nextNoteTime, stepDur, overdrive, hasBoss);
+      this._musicStep(this.nextNoteTime, stepDur, overdrive, intense, bossPhase, hasColossus);
       this.nextNoteTime += stepDur;
     }
   }
 
-  _musicStep(at, stepDur, overdrive, hasBoss) {
+  _musicStep(at, stepDur, overdrive, hasBoss, bossPhase = 0, hasColossus = false) {
     const totalStep = this.beatStep++ % 64;
     const bar = (totalStep >> 4) & 3;  // 0..3
     const step = totalStep & 15;       // 0..15 (16th notes in bar)
     const root = CHORD_ROOTS[bar];
     const arp = CHORD_ARPS[bar];
 
-    // 1. Punchy 4-on-the-floor Kick (beats 0, 4, 8, 12 + syncopated 14 on Boss/Overdrive)
-    if (step % 4 === 0 || ((hasBoss || overdrive) && step === 14)) {
+    // 1. Punchy 4-on-the-floor Kick (beats 0, 4, 8, 12 + syncopated 14 on Boss/Overdrive + 10 on Phase 3)
+    if (step % 4 === 0 || ((hasBoss || overdrive) && step === 14) || (bossPhase >= 3 && step === 10)) {
       this._tone({ type: 'sine', f0: 132, f1: 42, dur: 0.11, vol: 0.22, atk: 0.002, bus: 'music', at });
       this._noise({ dur: 0.012, vol: 0.04, freq: 1800, type: 'bandpass', bus: 'music', at });
     }
 
-    // 2. Crisp Snare on beats 2 & 4 (steps 4, 12)
-    if (step === 4 || step === 12) {
-      this._tone({ type: 'triangle', f0: 195, f1: 110, dur: 0.08, vol: 0.11, bus: 'music', at });
-      this._noise({ dur: 0.10, vol: 0.12, freq: 2100, freqEnd: 1200, type: 'highpass', bus: 'music', at });
+    // 2. Crisp Snare on beats 2 & 4 (steps 4, 12) + urgent ghost hit on Boss Phase 2+
+    if (step === 4 || step === 12 || (bossPhase >= 2 && step === 15)) {
+      const ghost = step === 15;
+      this._tone({ type: 'triangle', f0: 195, f1: 110, dur: ghost ? 0.045 : 0.08, vol: ghost ? 0.06 : 0.11, bus: 'music', at });
+      this._noise({ dur: ghost ? 0.05 : 0.10, vol: ghost ? 0.06 : 0.12, freq: 2100, freqEnd: 1200, type: 'highpass', bus: 'music', at });
     }
 
-    // 3. Soft Shuffling Hi-Hats (off-beat 8ths, or 16ths in intense combat)
+    // 3. Soft Shuffling Hi-Hats (off-beat 8ths, or driving 16ths in Boss/Colossus/Overdrive)
     if (step % 2 === 1 || ((hasBoss || overdrive) && step % 2 === 0)) {
       const open = step === 14;
       this._noise({
@@ -737,7 +835,7 @@ export class AudioFX {
     }
 
     // 4. Warm Filter-Swept Plucky Synth Bass (driving octave groove)
-    if (step % 2 === 0 || (overdrive && step % 4 === 3)) {
+    if (step % 2 === 0 || ((overdrive || bossPhase >= 2) && step % 4 === 3)) {
       const oct = (step % 4 === 2) ? 2.0 : 1.0;
       this._tone({
         type: 'sawtooth',
@@ -753,9 +851,25 @@ export class AudioFX {
       });
     }
 
+    // 4b. Sub-Brass Swell during Siege Colossus or Boss Phases 2-3
+    if ((hasColossus || bossPhase >= 2) && (step === 0 || (bossPhase >= 3 && step === 8))) {
+      this._tone({
+        type: 'sawtooth',
+        f0: root,
+        f1: root * 0.99,
+        dur: stepDur * 4.5,
+        vol: 0.085,
+        atk: 0.03,
+        lp: bossPhase >= 3 ? 620 : 440,
+        lpEnd: 180,
+        bus: 'music',
+        at,
+      });
+    }
+
     // 5. Melodic Pluck Arpeggio (gentle normally, brighter during Boss / Overdrive)
     if (step % 2 === 0 && (overdrive || hasBoss || step % 4 === 0)) {
-      const note = arp[(step >> 1) % arp.length] * (overdrive ? 2 : 1);
+      const note = arp[(step >> 1) % arp.length] * (overdrive || bossPhase >= 3 ? 2 : 1);
       this._tone({
         type: 'triangle',
         f0: note,

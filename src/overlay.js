@@ -349,9 +349,10 @@ export class UIOverlay {
   }
 
   _drawRadar(ctx, game) {
-    const rw = 82, rh = 116;
-    const rx = this.w - rw - 12;
-    let bottom = this.h - 14;
+    const compact = this.w <= 600 || this.h <= 500;
+    const rw = compact ? 58 : 82, rh = compact ? 84 : 116;
+    const rx = this.w - rw - (compact ? 8 : 12);
+    let bottom = this.h - (compact ? 10 : 14);
     // On phones the action bar spans the full width: lift the radar above it instead of under it.
     const bar = this._actionBar || (this._actionBar = document.getElementById('actionBar'));
     if (bar && !bar.classList.contains('hidden')) {
@@ -367,13 +368,37 @@ export class UIOverlay {
     ctx.strokeRect(rx, ry, rw, rh);
 
     const mapX = (x) => rx + clamp(x / W, 0, 1) * rw;
-    const mapY = (y) => ry + clamp((y + 680) / 1580, 0, 1) * rh;
+    const mapY = (y) => ry + clamp((y + 1060) / 1960, 0, 1) * rh;
 
-    // Enemies
+    // Rift Portal marker at top of Left Combat Deck
+    ctx.fillStyle = '#ff3878';
+    ctx.fillRect(mapX(24), mapY(-1050) - 1, mapX(362) - mapX(24), 3);
+
+    // Upcoming Right-Lane Gates plotted as rarity-colored bars
+    for (const gp of game.gates) {
+      if (gp.slot.claimed || gp.y < -1060 || gp.y > 900) continue;
+      const rar = RARITIES[clamp(gp.slot.rar, 0, RARITIES.length - 1)];
+      ctx.fillStyle = rar.color;
+      ctx.fillRect(mapX(gp.x1), mapY(gp.y) - 1.5, mapX(gp.x2) - mapX(gp.x1), 3);
+    }
+
+    // Chaff Enemies (strided for 60fps) + Always draw Colossi & Elites as bright diamonds!
     ctx.fillStyle = 'rgba(255, 70, 110, 0.85)';
     for (let i = 0; i < game.enemies.length; i += 2) {
       const e = game.enemies[i];
-      ctx.fillRect(mapX(e.x) - 1.5, mapY(e.y) - 1.5, 3, 3);
+      if (!e.elite) ctx.fillRect(mapX(e.x) - 1.2, mapY(e.y) - 1.2, 2.4, 2.4);
+    }
+    for (let i = 0; i < game.enemies.length; i++) {
+      const e = game.enemies[i];
+      if (!e.elite) continue;
+      const isCol = !!(e.def && e.def.colossus);
+      const ex = mapX(e.x), ey = mapY(e.y);
+      const sz = isCol ? 4.5 : 2.8;
+      ctx.fillStyle = isCol ? '#ff9d2e' : '#ff52e5';
+      ctx.beginPath();
+      ctx.moveTo(ex, ey - sz); ctx.lineTo(ex + sz, ey); ctx.lineTo(ex, ey + sz); ctx.lineTo(ex - sz, ey);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // Boss

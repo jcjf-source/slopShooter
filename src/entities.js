@@ -327,6 +327,10 @@ export class Enemy {
     }
 
     // Special enemy behaviors
+    if (this.stunTimer > 0) {
+      this.stunTimer -= dt;
+      return true;
+    }
     if (this.kind === 'colossus') {
       if (this.salvoPause > 0) {
         // Halted in place while launching a dodgeable missile barrage
@@ -362,6 +366,7 @@ export class Enemy {
         this.salvoCd = 0.25;
         this.atkCd = 5.4;
         this.flash = 0.16;
+        if (game.audio.colossusSalvoWarn) game.audio.colossusSalvoWarn();
         game.addFloatText(this.x, this.y, 265, '⚠ COLOSSUS SALVO!', '#ff7b2e', 18);
       } else {
         // Glacial, monumental march down the track
@@ -508,8 +513,8 @@ export class Boss {
     this.affix = wave >= 30 ? pick(BOSS_AFFIXES) : null;
     const hpMult = this.affix ? this.affix.hpMult : 1;
     const realDps = Math.max(120, game.estimateDps() * 4);
-    // Bosses are sized to survive long enough to show their attacks: 12.5s for the first boss, rising to 20s by wave 20
-    const minSeconds = this.mega ? 35 : Math.min(20, 10 + num * 2.5);
+    // Bosses scale primarily from waveScale with a modest floor so god-tier builds can genuinely melt them
+    const minSeconds = this.mega ? 18 : Math.min(10, 5.5 + num * 1.1);
     this.maxHp = Math.max(3000 * game.diff.hp * (this.mega ? 1.75 : 1), realDps * minSeconds) * hpMult;
     this.hp = this.maxHp;
 
@@ -764,7 +769,7 @@ export class Boss {
         break;
       }
       case 'blinkSlash': {
-        this.x = rand(110, W - 110);
+        this.x = rand(85, 310);
         game.spawnRing(this.x, this.y, 90, [0.5, 0.35, 1.0], 0.8);
         game.addBeamHazard(this.x, this.y, sq.x, sq.y + 80, 0.75, this.dmg * 1.35, 0.06, 'Boss blink slash');
         break;
@@ -891,13 +896,17 @@ class GateSlot {
       this.charge -= this.chargeReq;
       this.tier++;
       this.chargeReq *= 2.15;
+      let rarUp = false;
       if (this.tier % 3 === 0 && this.rar < Math.min(RARITIES.length - 1, this.baseRar + 2)) {
         this.rar++;
         this._syncSub();
+        rarUp = true;
       }
-      game.audio.gateTick(this.tier);
+      if (rarUp && game.audio.gateRarityUp) game.audio.gateRarityUp(this.rar);
+      else game.audio.gateTick(this.tier);
       return true;
     }
+    if (game.audio.gatePump) game.audio.gatePump(this.charge / Math.max(1, this.chargeReq));
     return false;
   }
 

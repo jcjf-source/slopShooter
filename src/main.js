@@ -1,6 +1,6 @@
 import { fmtNum, toRoman, clamp, getBiome } from './utils.js';
 import { AudioFX } from './audio.js';
-import { WEAPON_MAP, RARITIES, weaponPerks, UPGRADES, UPGRADE_CATS, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile, multiShotStreams } from './data.js';
+import { WEAPON_MAP, RARITIES, weaponPerks, DUO_SYNERGIES, UPGRADES, UPGRADE_CATS, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile, multiShotStreams } from './data.js';
 import { WebGLRenderer } from './renderer.js';
 import { UIOverlay } from './overlay.js';
 import { Game } from './game.js';
@@ -133,11 +133,16 @@ class UIController {
     choices.forEach((p, idx) => {
       const curLv = perkLevels[p.id] || 0;
       const syn = curWep && perkStatMap[p.id] ? getStatSynergy(curWep.id, perkStatMap[p.id]) : null;
-      const stampHtml = syn === 'best'
-        ? `<div class="stamp best">★ SYNERGY · ${curWep.name.toUpperCase()}</div>`
-        : syn === 'nerf'
-          ? `<div class="stamp nerf">⚠ NERFS ${curWep.name.toUpperCase()}</div>`
-          : `<div class="stamp neutral">UNIVERSAL SQUAD MODULE</div>`;
+      const duoUnlock = this.game && curLv + 1 >= 2
+        ? DUO_SYNERGIES.find((s) => !this.game.duos.has(s.id) && s.req.includes(p.id) && (perkLevels[s.req.find((r) => r !== p.id)] || 0) >= 2)
+        : null;
+      const stampHtml = duoUnlock
+        ? `<div class="stamp duo">⚡ UNLOCKS DUO: ${duoUnlock.icon} ${duoUnlock.name.toUpperCase()}</div>`
+        : syn === 'best'
+          ? `<div class="stamp best">★ SYNERGY · ${curWep.name.toUpperCase()}</div>`
+          : syn === 'nerf'
+            ? `<div class="stamp nerf">⚠ NERFS ${curWep.name.toUpperCase()}</div>`
+            : `<div class="stamp neutral">UNIVERSAL SQUAD MODULE</div>`;
       const pipCount = Math.min(p.max, 10);
       const filled = Math.min(curLv, pipCount);
       let pipsHtml = '';
@@ -162,6 +167,12 @@ class UIController {
       frag.appendChild(card);
     });
     row.replaceChildren(frag);
+    const rerollBtn = this.el('btnReroll');
+    if (rerollBtn && this.game) {
+      const left = this.game.draftRerolls || 0;
+      rerollBtn.textContent = `🎲 REROLL (${left}) · [R]`;
+      rerollBtn.disabled = left <= 0;
+    }
     modal.classList.remove('hidden');
     if (this.game && this.game.audio.draftOpen) {
       const anySynergy = choices.some((p) => curWep && perkStatMap[p.id] && getStatSynergy(curWep.id, perkStatMap[p.id]) === 'best');
@@ -317,11 +328,18 @@ class UIController {
       head('FEATS', `${achGot} of ${ACHIEVEMENTS.length} unlocked`);
       for (const a of ACHIEVEMENTS) {
         const got = !!g.save.ach[a.id];
+        let progHtml = '';
+        if (!got && a.progress) {
+          const [rawCur, max] = a.progress(g);
+          const cur = Math.min(max, Math.max(0, rawCur || 0));
+          const pct = Math.min(100, Math.round((cur / Math.max(1, max)) * 100));
+          progHtml = `<div class="featProg"><div class="featBar"><div style="width:${pct}%"></div></div><span>${fmtNum(cur)} / ${fmtNum(max)}</span></div>`;
+        }
         const card = document.createElement('div');
         card.className = 'featTile' + (got ? ' got' : '');
         card.innerHTML = `
           <div class="medallion">${got ? '★' : '☆'}</div>
-          <div class="featBody"><div class="title">${a.name}</div><div class="fd">${a.desc}</div></div>
+          <div class="featBody"><div class="title">${a.name}</div><div class="fd">${a.desc}</div>${progHtml}</div>
           <div class="reward">${got ? 'UNLOCKED' : `${ICON_MEDAL}+${fmtNum(a.reward)}`}</div>
         `;
         frag.appendChild(card);
@@ -333,15 +351,67 @@ class UIController {
   showGameOver(medalsEarned) {
     const g = this.game;
     this.syncOverlays();
+
+    // New Record / Next Milestone Banner
+    const banner = this.el('overBanner');
+    if (banner) {
+      if (g.wave > (g.runStartBestWave || 1)) {
+        banner.className = 'overBanner record';
+        banner.textContent = `★ NEW RECORD! LEVEL ${fmtNum(g.wave)} (+${fmtNum(g.wave - (g.runStartBestWave || 1))})`;
+      } else if ((g.save.bestWave || 1) > g.wave) {
+        banner.className = 'overBanner';
+        banner.textContent = `ONLY ${fmtNum(g.save.bestWave - g.wave)} LEVEL${g.save.bestWave - g.wave === 1 ? '' : 'S'} FROM YOUR PERSONAL BEST (LV ${fmtNum(g.save.bestWave)})`;
+      } else {
+        banner.className = 'overBanner hidden';
+      }
+    }
+
+    const duoRow = g.duos && g.duos.size > 0
+      ? `<span>Duo Synergies</span><span class="gold">${g.duos.size} / ${DUO_SYNERGIES.length}</span>`
+      : '';
     this.el('overStats').innerHTML = `
       <span>Level Reached</span><span>${fmtNum(g.wave)}</span>
       <span>Final Score</span><span>${fmtNum(g.score)}</span>
       <span>Enemies Eliminated</span><span>${fmtNum(g.kills)}</span>
       <span>Bosses Defeated</span><span>${fmtNum(g.bossKills)}</span>
+      ${duoRow}
       ${g.lossBreakdown().map((l, i) => `<span>${i === 0 ? 'Killed by' : '&nbsp;'}</span><span class="danger">${l.src} (${l.pct}% of losses)</span>`).join('')}
       <span class="medalRow">Medals Earned</span><span class="medalRow gold">+${fmtNum(medalsEarned)}${ICON_MEDAL}</span>
       <span>Total Medals</span><span class="gold">${fmtNum(g.save.medals)}${ICON_MEDAL}</span>
     `;
+
+    // Armory-Ready Callout & Next-Unlock Teaser
+    const readyItems = [];
+    let closestItem = null;
+    let closestGap = Infinity;
+    for (const u of UPGRADES) {
+      const L = g.save.up[u.id] || 0;
+      if (L >= u.max) continue;
+      const cost = u.cost(L);
+      if (g.save.medals >= cost) {
+        readyItems.push({ u, cost });
+      } else {
+        const gap = cost - g.save.medals;
+        if (gap < closestGap) { closestGap = gap; closestItem = u; }
+      }
+    }
+    const shopBtn = this.el('btnShop2');
+    if (shopBtn) {
+      shopBtn.textContent = readyItems.length > 0 ? `ARMORY (${readyItems.length} READY!)` : 'ARMORY & ASCENSION';
+    }
+    const teaser = this.el('overTeaser');
+    if (teaser) {
+      if (readyItems.length > 0) {
+        readyItems.sort((a, b) => a.cost - b.cost);
+        teaser.className = 'overTeaser ready';
+        teaser.innerHTML = `${ICON_MEDAL} <b>${readyItems.length} Armory upgrade${readyItems.length > 1 ? 's' : ''} ready!</b> Upgrade <b>${readyItems[0].u.name}</b> before redeploying.`;
+      } else if (closestItem) {
+        teaser.className = 'overTeaser';
+        teaser.innerHTML = `${ICON_MEDAL} Only <b>${fmtNum(closestGap)} Medals</b> away from <b>${closestItem.name}</b>!`;
+      } else {
+        teaser.className = 'overTeaser hidden';
+      }
+    }
   }
 
   updateHud(g, force = false) {
@@ -398,7 +468,8 @@ class UIController {
     const cEl = this.el('combo');
     if (g.combo >= 5) {
       const mult = (1 + Math.min(5, Math.floor(g.combo / 10) * 0.45)).toFixed(1);
-      cEl.innerHTML = `${g.combo}× COMBO <small>SCORE ×${mult}</small>`;
+      const boostTxt = g.combo >= 100 ? ' · +60% XP/OD' : g.combo >= 50 ? ' · +35% XP/OD' : g.combo >= 25 ? ' · +15% XP/OD' : '';
+      cEl.innerHTML = `${g.combo}× COMBO <small>SCORE ×${mult}${boostTxt}</small>`;
       cEl.classList.remove('hidden');
     } else {
       cEl.classList.add('hidden');
@@ -439,15 +510,6 @@ class UIController {
     recBtn.classList.toggle('ready', g.coins >= rCost);
     recBtn.classList.toggle('off', g.coins < rCost);
     this.setText('recruitCost', `${fmtNum(rCost)} coins · [F]`);
-
-    const dashBtn = this.el('btnDash');
-    if (g.squad.dashCd <= 0) {
-      dashBtn.classList.add('ready');
-      this.setText('dashTxt', 'READY · [Space]');
-    } else {
-      dashBtn.classList.remove('ready');
-      this.setText('dashTxt', `${g.squad.dashCd.toFixed(1)}s`);
-    }
 
     const odBtn = this.el('btnOverdrive');
     odBtn.classList.toggle('surge', g.odCharge >= 100 && g.overdrive <= 0);
@@ -532,12 +594,13 @@ window.addEventListener('DOMContentLoaded', () => {
       else if (e.code === 'Digit3') game.pickDraft(2);
       else if (e.code === 'Digit4') game.pickDraft(3);
       else if (e.code === 'Digit5') game.pickDraft(4);
+      else if (e.code === 'KeyR') game.rerollDraft();
       return;
     }
 
     if (e.code === 'Space') {
       e.preventDefault();
-      if (game.state === 'playing') game.triggerDash(input.axis());
+      if (game.state === 'playing') game.triggerOverdrive();
       else if (game.state === 'menu' || game.state === 'over') game.startRun(game.selectedSector);
     } else if (e.code === 'Enter') {
       if (game.state === 'menu' || game.state === 'over') game.startRun(game.selectedSector);
@@ -566,11 +629,8 @@ window.addEventListener('DOMContentLoaded', () => {
     input.pointer.y = e.clientY;
     input.pointer.hasMoved = true;
   });
-  window.addEventListener('mousedown', (e) => {
+  window.addEventListener('mousedown', () => {
     audio.unlock();
-    if (e.button === 2 && game.state === 'playing') {
-      game.triggerDash(input.axis());
-    }
   });
   window.addEventListener('contextmenu', (e) => {
     if (game.state === 'playing') e.preventDefault();
@@ -615,8 +675,8 @@ window.addEventListener('DOMContentLoaded', () => {
     const btn = e.target.closest('button');
     if (!btn) return;
     audio.unlock();
-    // Ascend has its own swell; Dash and Overdrive already play their ability sounds
-    if (btn.id === 'btnAscend' || btn.id === 'btnDash' || btn.id === 'btnOverdrive') return;
+    // Ascend has its own swell; Overdrive already plays its ability sound
+    if (btn.id === 'btnAscend' || btn.id === 'btnOverdrive') return;
     if (btn.closest('.card')) audio.uiBuy();
     else audio.uiClick();
   }, true);
@@ -629,6 +689,7 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btnRestart1').onclick = () => game.startRun(game.selectedSector);
   document.getElementById('btnMenu1').onclick = () => { game.state = 'menu'; game._resetRuntime(); ui.syncOverlays(); };
   document.getElementById('btnRestart2').onclick = () => game.startRun(game.selectedSector);
+  document.getElementById('btnReroll').onclick = () => game.rerollDraft();
   document.getElementById('btnMenu2').onclick = () => { game.state = 'menu'; ui.syncOverlays(); };
 
   document.getElementById('btnMute').onclick = () => {
@@ -648,7 +709,6 @@ window.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('btnRecruit').onclick = () => game.recruit();
   document.getElementById('btnAutoRecruit').onclick = () => { game.autoRecruit = !game.autoRecruit; };
-  document.getElementById('btnDash').onclick = () => game.triggerDash(input.axis());
   document.getElementById('btnOverdrive').onclick = () => game.triggerOverdrive();
   document.getElementById('btnAutoAim').onclick = () => { game.autoAim = !game.autoAim; };
   document.getElementById('btnAutoDraft').onclick = () => { game.autoDraft = !game.autoDraft; };
