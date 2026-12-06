@@ -97,7 +97,7 @@ export function waveScale(level) {
 // Multi-regime Weapon MK multiplier engineered for MK 1..50,000+ without Infinity overflow
 export function mkScale(mk) {
   const m = Math.max(0, mk - 1);
-  const val = Math.pow(1.14, Math.min(m, 25))
+  const val = Math.pow(1.09, Math.min(m, 25))
     * Math.pow(1.045, Math.min(Math.max(0, m - 25), 125))
     * Math.pow(1.012, Math.min(Math.max(0, m - 150), 850))
     * Math.pow(1.003, Math.min(Math.max(0, m - 1000), 40000));

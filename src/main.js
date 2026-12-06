@@ -1,6 +1,6 @@
 import { fmtNum, toRoman, clamp, getBiome } from './utils.js';
 import { AudioFX } from './audio.js';
-import { WEAPON_MAP, RARITIES, weaponPerks, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile } from './data.js';
+import { WEAPON_MAP, RARITIES, weaponPerks, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile, multiShotStreams } from './data.js';
 import { WebGLRenderer } from './renderer.js';
 import { UIOverlay } from './overlay.js';
 import { Game } from './game.js';
@@ -297,6 +297,7 @@ class UIController {
       <span>Final Score</span><span>${fmtNum(g.score)}</span>
       <span>Enemies Eliminated</span><span>${fmtNum(g.kills)}</span>
       <span>Bosses Defeated</span><span>${fmtNum(g.bossKills)}</span>
+      ${g.lossBreakdown().map((l, i) => `<span>${i === 0 ? 'Killed by' : '&nbsp;'}</span><span class="danger">${l.src} (${l.pct}% of losses)</span>`).join('')}
       <span>Medals Earned</span><span class="gold">+${fmtNum(medalsEarned)} 🎖</span>
       <span>Total Medals</span><span class="gold">${fmtNum(g.save.medals)} 🎖</span>
     `;
@@ -311,6 +312,8 @@ class UIController {
     this.setText('hWave', `${g.wave}`);
     this.setText('hBiome', biome.name);
     this.setText('hSoldiers', fmtNum(g.squad.count));
+    const sEl = this.el('hSoldiers');
+    if (sEl) sEl.classList.toggle('hurt', g.dangerLevel > 0.12);
 
     const w = WEAPON_MAP[g.weaponId];
     const rar = RARITIES[g.weaponRar];
@@ -346,7 +349,7 @@ class UIController {
     setPill('bsRof', 'bvRof', `×${prof.effRof >= 100 ? fmtNum(prof.effRof) : prof.effRof.toFixed(2)}`, 'rof');
     setPill('bsCrit', 'bvCrit', `${Math.round(prof.effCrit * 100)}%`, 'crit');
     setPill('bsCdmg', 'bvCdmg', `×${prof.effCritMult.toFixed(1)}`, 'crit_dmg');
-    setPill('bsMulti', 'bvMulti', `×${1 + g.stats.multi * 2}`, 'triple');
+    setPill('bsMulti', 'bvMulti', `×${multiShotStreams(g.stats.multi).toFixed(1)}`, 'triple');
     setPill('bsArmor', 'bvArmor', `${g.stats.armor}`, null);
     setPill('bsSpeed', 'bvSpeed', `${Math.round(g.stats.moveSpeed * 100)}%`, null);
 

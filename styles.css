@@ -55,6 +55,8 @@ canvas {
 }
 .hudLbl.goldLbl { color: var(--gold); }
 .gold { color: var(--gold); }
+.danger { color: #ff3868; }
+#hSoldiers.hurt { color: #ff3868; text-shadow: 0 0 10px rgba(255, 56, 104, 0.8); transition: color 0.15s; }
 .cyan { color: #54d2ff; }
 .purple { color: #d878ff; }
 

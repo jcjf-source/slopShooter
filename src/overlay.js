@@ -50,10 +50,25 @@ export class UIOverlay {
       this._drawReticle(ctx, game);
     }
 
-    // 6. Tactical Radar (bottom-right)
+    // 6. Red screen-edge vignette that scales with recent squad losses
+    if (game.dangerLevel > 0.02) this._drawDangerVignette(ctx, game);
+
+    // 7. Tactical Radar (bottom-right)
     if (game.state === 'playing' || game.state === 'paused') {
       this._drawRadar(ctx, game);
     }
+  }
+
+  _drawDangerVignette(ctx, game) {
+    const a = Math.min(1, game.dangerLevel);
+    const w = this.w, h = this.h;
+    const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
+    g.addColorStop(0, 'rgba(255, 30, 70, 0)');
+    g.addColorStop(1, `rgba(255, 30, 70, ${(0.55 * a).toFixed(3)})`);
+    ctx.save();
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
   }
 
   _drawHazards(ctx, game) {

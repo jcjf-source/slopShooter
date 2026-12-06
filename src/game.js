@@ -1,5 +1,5 @@
 import { W, VIEW_H, SPAWN_FAR, SPAWN_NEAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, dist2, pick, weightedPick, fmtNum, toRoman, waveScale, mkScale, getBiome } from './utils.js';
-import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES } from './data.js';
+import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES, multiShotStreams } from './data.js';
 import { Squad, Enemy, Boss, GatePair, Barrel, Pickup, MAX_GUNS } from './entities.js';
 
 const SAVE_KEY = 'squadSurgeV2';
@@ -126,6 +126,16 @@ export class Game {
     this.pendingBossReward = false;
     this.achievedRun = new Set();
 
+    // Danger feedback / Last Stand / "Killed by" bookkeeping
+    this.lossBySource = {};
+    this.lossLog = [];
+    this.pendingLossText = 0;
+    this.lossTextCd = 0;
+    this.dangerLevel = 0;
+    this.heartbeatCd = 0;
+    this.lastStand = 0;
+    this.lastStandUsed = false;
+
     this.weaponId = 'rifle';
     this.weaponRar = 0;
     this.weaponMk = 1;
@@ -218,6 +228,10 @@ export class Game {
       this.weaponRar = Math.max(this.weaponRar, Math.min(RARITIES.length - 1, Math.floor(this.wave / 25)));
     }
 
+    // In-run damage/fire-rate bonuses add onto these (instead of compounding)
+    this.stats.baseDamage = this.stats.damage;
+    this.stats.baseFireRate = this.stats.fireRate;
+
     this.diff = waveScale(this.wave);
     this.renderer.setBiome(getBiome(this.wave));
   }
@@ -250,9 +264,9 @@ export class Game {
     const epicRof = this.weaponRar >= 3 ? 1.2 : 1.0;
     const rawRate = w.rate * prof.effRof * epicRof * (this.powers.rapid > 0 ? 2 : 1) * (this.overdrive > 0 ? 2.2 : 1);
     const effRate = Math.min(rawRate, w.rate * 5.0);
-    const rateOver = Math.max(1, rawRate / (w.rate * 5.0));
+    const rateOver = Math.sqrt(Math.max(1, rawRate / (w.rate * 5.0)));
     const pellets = w.pellets + (this.weaponId === 'shotgun' && this.weaponRar >= 3 ? 2 : 0);
-    const streams = Math.min(MAX_GUNS, this.squad.figures.length) * (1 + this.stats.multi * 2);
+    const streams = Math.min(MAX_GUNS, this.squad.figures.length) * multiShotStreams(this.stats.multi);
     const avgCrit = 1 + Math.min(1, prof.effCrit) * (prof.effCritMult - 1) + Math.max(0, prof.effCrit - 1) * 1.5;
     return w.dmg * rar.mult * mkMult * prof.effDmg * rateOver * this.squad.gunMult * pellets * effRate * streams * avgCrit * 0.25;
   }
@@ -376,17 +390,18 @@ export class Game {
     this.rings.push({ x, y, r: 8, maxR, rgb, life, maxLife: life });
   }
 
-  spawnEnemyBullet(x, y, vx, vy, dmg, rgb, size = 7) {
+  // pct = share of the squad a hit removes (see Squad.takeDamage); src = name for the "Killed by" breakdown
+  spawnEnemyBullet(x, y, vx, vy, dmg, rgb, size = 7, pct = 0.005, src = 'Enemy bullets') {
     if (this.enemyBullets.length >= MAX_ENEMY_BULLETS) return;
-    this.enemyBullets.push({ x, y, vx, vy, dmg, rgb, size, life: 3.5 });
+    this.enemyBullets.push({ x, y, vx, vy, dmg, rgb, size, life: 3.5, pct, src });
   }
 
-  addCircleHazard(x, y, r, dur, dmg, acid = false) {
-    this.hazards.push({ kind: 'circle', x, y, r, t: dur, dur, dmg, acid });
+  addCircleHazard(x, y, r, dur, dmg, acid = false, pct = 0.08, src = 'Boss slam') {
+    this.hazards.push({ kind: 'circle', x, y, r, t: dur, dur, dmg, acid, pct, src });
   }
 
-  addBeamHazard(x1, y1, x2, y2, dur, dmg) {
-    this.hazards.push({ kind: 'beam', x1, y1, x2, y2, t: dur, dur, dmg, active: false });
+  addBeamHazard(x1, y1, x2, y2, dur, dmg, pct = 0.04, src = 'Sniper beam') {
+    this.hazards.push({ kind: 'beam', x1, y1, x2, y2, t: dur, dur, dmg, active: false, pct, src });
   }
 
   triggerDash(axis) {
@@ -402,6 +417,7 @@ export class Game {
     }
     this.squad.dashTimer = 0.22;
     this.squad.dashCd = this.stats.dashCd;
+    if (this.lastStand > 0) this._escapeLastStand();
     this.squad.dashVx = dx * 880;
     this.squad.dashVy = dy * 880;
     this.audio.dash();
@@ -548,14 +564,17 @@ export class Game {
 
     const rawRate = w.rate * prof.effRof * epicRof * (this.powers.rapid > 0 ? 2 : 1) * (this.overdrive > 0 ? 2.2 : 1);
     const effRate = Math.min(rawRate, w.rate * 5.0);
-    const rateBonus = Math.max(1, rawRate / (w.rate * 5.0));
+    // Fire rate past the cap converts to damage at a square-root rate
+    const rateBonus = Math.sqrt(Math.max(1, rawRate / (w.rate * 5.0)));
     const odDmg = (this.overdrive > 0 ? 1.6 * this.perks.odMult : 1) * (this.freshArsenal > 0 ? 1.3 : 1);
 
     this.squad.fireCd = 1 / Math.max(0.2, effRate);
     this.volleyCount++;
     this.audio.shoot(this.weaponId);
 
-    const dmgBase = w.dmg * rar.mult * mkMult * prof.effDmg * rateBonus * this.squad.gunMult * odDmg;
+    // Each figure fires 1 + 2*multi bullets; split the flattened multi-shot damage across them
+    const multiShare = multiShotStreams(this.stats.multi) / (1 + 2 * this.stats.multi);
+    const dmgBase = w.dmg * rar.mult * mkMult * prof.effDmg * rateBonus * this.squad.gunMult * odDmg * multiShare;
     // Tightened spread caps so weapons NEVER fan outside the play corridor
     const maxSpreadByWep = { rifle: 0.055, machinegun: 0.12, shotgun: 0.16, sniper: 0.025, rocket: 0.05, laser: 0.018 };
     const effSpread = Math.min(maxSpreadByWep[this.weaponId] || 0.10, w.spread * prof.spreadMult);
@@ -962,6 +981,18 @@ export class Game {
 
     this.audio.updateMusic(dt, true, this.overdrive > 0, !!this.boss);
 
+    this._updateDanger(dt);
+    if (this.lastStand > 0) {
+      this.lastStand = Math.max(0, this.lastStand - dt);
+      if (this.lastStand <= 0) {
+        this.squad.count = 0;
+        this.squad.sync(true);
+        this.gameOver();
+        return;
+      }
+      dt *= 0.3; // slow-mo while the player decides to dash
+    }
+
     if (this.hitstop > 0) {
       this.hitstop = Math.max(0, this.hitstop - dt);
       this._updateParticles(dt);
@@ -1112,8 +1143,74 @@ export class Game {
     }
 
     if (this.squad.count <= 0) {
-      this.gameOver();
+      if (!this.lastStandUsed) this._startLastStand();
+      else this.gameOver();
     }
+  }
+
+  // Called by Squad.takeDamage with the soldiers a hit removed
+  onSquadLoss(n, source) {
+    this.lossBySource[source] = (this.lossBySource[source] || 0) + n;
+    this.lossLog.push({ t: this.time, n });
+    this.pendingLossText += n;
+  }
+
+  _updateDanger(dt) {
+    while (this.lossLog.length && this.time - this.lossLog[0].t > 2) this.lossLog.shift();
+    let recent = 0;
+    for (const l of this.lossLog) recent += l.n;
+    const count = this.squad.count;
+    const share = recent / Math.max(1, count + recent);
+    let target = clamp(share * 4, 0, 1);
+    if (count > 0 && count < 10) target = Math.max(target, 0.35 + 0.15 * Math.sin(this.time * 7));
+    if (this.lastStand > 0) target = 1;
+    this.dangerLevel = lerp(this.dangerLevel, target, Math.min(1, dt * 6));
+
+    // Floating "−N" over the squad, batched so heavy hits read as one number
+    this.lossTextCd -= dt;
+    if (this.pendingLossText > 0 && this.lossTextCd <= 0) {
+      this.addFloatText(this.squad.x + rand(-14, 14), this.squad.y, 60, `−${fmtNum(this.pendingLossText)}`, '#ff3868', share > 0.1 ? 20 : 15);
+      this.pendingLossText = 0;
+      this.lossTextCd = 0.3;
+    }
+
+    // Heartbeat when the squad is nearly gone
+    this.heartbeatCd -= dt;
+    if (count > 0 && count < 10 && this.heartbeatCd <= 0) {
+      if (this.audio.heartbeat) this.audio.heartbeat(1 - count / 10);
+      this.heartbeatCd = 0.55 + count * 0.05;
+    }
+  }
+
+  _startLastStand() {
+    this.lastStandUsed = true;
+    this.lastStand = 1.5;
+    this.squad.count = 1;
+    this.squad.sync(true);
+    this.squad.dashCd = 0;
+    this.addShake(14);
+    this.renderer.chromatic = 0.01;
+    this.showBanner('LAST STAND', 'DASH TO SURVIVE!', '#ff3868');
+    if (this.audio.bossPhase) this.audio.bossPhase();
+  }
+
+  _escapeLastStand() {
+    this.lastStand = 0;
+    const gain = Math.max(4, Math.round(3 + this.wave * 0.5));
+    this.squad.add(gain);
+    this.addFloatText(this.squad.x, this.squad.y, 70, `SURVIVED! +${fmtNum(gain)}`, '#3dff9a', 20);
+    this.spawnRing(this.squad.x, this.squad.y, 130, [0.25, 0.96, 1.0], 0.6);
+  }
+
+  // Top damage sources for the game-over screen
+  lossBreakdown(limit = 3) {
+    const entries = Object.entries(this.lossBySource);
+    const total = entries.reduce((s, [, n]) => s + n, 0);
+    if (total <= 0) return [];
+    return entries
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([src, n]) => ({ src, n, pct: Math.round((n / total) * 100) }));
   }
 
   _updateAim(input) {
@@ -1471,7 +1568,7 @@ export class Game {
         continue;
       }
       if (dist2(eb.x, eb.y, sq.x, sq.y) < (eb.size + 20) ** 2) {
-        sq.takeDamage(eb.dmg, false, this);
+        sq.takeDamage(eb.dmg, false, this, eb.pct || 0, eb.src);
         this.audio.hurt();
         this.enemyBullets.splice(i, 1);
       }
@@ -1489,13 +1586,13 @@ export class Game {
           const t = clamp(((sq.x - hz.x1) * ux + (sq.y - hz.y1) * uy) / (ux * ux + uy * uy || 1), 0, 1);
           const px = hz.x1 + ux * t, py = hz.y1 + uy * t;
           if (Math.hypot(sq.x - px, sq.y - py) < 26) {
-            sq.takeDamage(hz.dmg, true, this);
+            sq.takeDamage(hz.dmg, true, this, hz.pct || 0, hz.src);
             this.audio.hurt();
           }
         } else {
           this.spawnRing(hz.x, hz.y, hz.r, hz.acid ? [0.85, 0.3, 1.0] : [1.0, 0.25, 0.35], 0.45);
           if (dist2(sq.x, sq.y, hz.x, hz.y) <= (hz.r + 18) ** 2) {
-            sq.takeDamage(hz.dmg, true, this);
+            sq.takeDamage(hz.dmg, true, this, hz.pct || 0, hz.src);
             this.audio.hurt();
           }
         }
