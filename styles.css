@@ -520,6 +520,7 @@ canvas {
   max-width: 760px; width: 94vw; margin-bottom: 12px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
 }
+#btnAscend.armed { background: linear-gradient(180deg, #ff99a8, #ff4268); color: #2a0008; box-shadow: 0 0 22px rgba(255, 66, 104, 0.55); }
 .saveRow { display: flex; gap: 8px; margin-bottom: 14px; }
 
 /* ---------- PHONES (portrait + landscape) ---------- */
