@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slop Shooter — 3D Map & Model Art Direction Mockup</title>
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #101622; color: #fffaf0;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    user-select: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #infoCard {
+    position: fixed; top: 16px; left: 16px; width: min(360px, 90vw);
+    background: linear-gradient(180deg, #24344d, #152134);
+    border: 2.5px solid #4d6b96; border-top: 5px solid #f5b82e;
+    border-radius: 14px; padding: 13px 16px;
+    box-shadow: 0 5px 0 #0b111d; z-index: 20;
+  }
+  #infoCard .tag {
+    font-size: 10.5px; font-weight: 900; letter-spacing: 1.5px;
+    color: #ffe37a; text-transform: uppercase;
+  }
+  #infoCard h2 {
+    font-family: 'Bahnschrift', 'Segoe UI', sans-serif;
+    font-size: 22px; font-weight: 900; margin: 2px 0 6px; color: #fffaf0;
+  }
+  #infoCard p {
+    font-size: 12.5px; line-height: 1.45; color: #c7d9f0;
+  }
+  #infoCard ul {
+    margin: 8px 0 0 16px; font-size: 12px; color: #e2eeff; line-height: 1.45;
+  }
+
+  #toolbar {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 7px;
+    background: rgba(14, 22, 36, 0.94); border: 2.5px solid #f5b82e;
+    border-radius: 14px; padding: 8px 12px; z-index: 20;
+    box-shadow: 0 6px 0 #080d16; max-width: 96vw;
+  }
+  #toolbar button {
+    padding: 8px 13px; border-radius: 9px;
+    border: 2px solid #41587a; background: #1a273d;
+    color: #dbe8fa; font-weight: 800; font-size: 12.5px;
+    cursor: pointer; transition: transform 0.1s;
+  }
+  #toolbar button:hover { border-color: #ffe37a; transform: translateY(-1px); }
+  #toolbar button.active {
+    background: linear-gradient(180deg, #ffe37a, #e69d1a);
+    color: #1a1000; border-color: #fff5c4;
+  }
+  #toolbar .sep { width: 1px; background: rgba(255,255,255,0.2); margin: 2px 3px; }
+  #toolbar button.camBtn.active {
+    background: #34e070; color: #052110; border-color: #a6ffc6;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="infoCard">
+  <div class="tag" id="cTag">OPTION 1 · RECOMMENDED</div>
+  <h2 id="cTitle">Sunlit Stylized Diorama</h2>
+  <p id="cDesc">Warm horizon-to-blue sky dome, muted sandstone deck with curb AO, repeating stone piers &amp; stanchions, bridge shadow on darker canyon water, and preserved gold/steel model accents.</p>
+  <ul id="cBullets"></ul>
+</div>
+
+<div id="toolbar">
+  <button data-preset="current">0 · Current (Before)</button>
+  <button data-preset="diorama" class="active">1 · Sunlit Diorama</button>
+  <button data-preset="tactical">2 · Tactical Overpass</button>
+  <button data-preset="citadel">3 · Chiseled Citadel</button>
+  <button data-preset="biome">4 · Biome Cycle</button>
+  <div class="sep"></div>
+  <button id="btnCam" class="camBtn">Camera: Game 46°</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 10, 5000);
+
+// Lights
+const hemiLight = new THREE.HemisphereLight(0xc2e2ff, 0x6b533b, 0.72);
+scene.add(hemiLight);
+
+const sunLight = new THREE.DirectionalLight(0xffe9c8, 1.95);
+sunLight.position.set(420, 660, 480);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(1024, 1024);
+sunLight.shadow.camera.left = -360;
+sunLight.shadow.camera.right = 360;
+sunLight.shadow.camera.top = 700;
+sunLight.shadow.camera.bottom = -460;
+sunLight.shadow.camera.near = 150;
+sunLight.shadow.camera.far = 2100;
+sunLight.shadow.bias = -0.0012;
+scene.add(sunLight);
+
+const rimLight = new THREE.DirectionalLight(0x6ba8ff, 0.38);
+rimLight.position.set(-420, 320, -450);
+scene.add(rimLight);
+
+// 1-Draw-Call Vertex-Colored Sky Dome
+const skyGeo = new THREE.SphereGeometry(2800, 24, 14);
+const skyPos = skyGeo.attributes.position;
+const skyCols = new Float32Array(skyPos.count * 3);
+skyGeo.setAttribute('color', new THREE.BufferAttribute(skyCols, 3));
+const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false });
+const skyDome = new THREE.Mesh(skyGeo, skyMat);
+scene.add(skyDome);
+
+function updateSkyDome(horizonHex, midHex, zenithHex) {
+  const cH = new THREE.Color(horizonHex);
+  const cM = new THREE.Color(midHex);
+  const cZ = new THREE.Color(zenithHex);
+  const tmp = new THREE.Color();
+  const attr = skyGeo.attributes.color;
+  for (let i = 0; i < skyPos.count; i++) {
+    const ny = Math.max(0, skyPos.getY(i) / 2800);
+    if (ny < 0.28) tmp.copy(cH).lerp(cM, ny / 0.28);
+    else tmp.copy(cM).lerp(cZ, Math.min(1, (ny - 0.28) / 0.65));
+    attr.setXYZ(i, tmp.r, tmp.g, tmp.b);
+  }
+  attr.needsUpdate = true;
+}
+
+// Load real game textures + generate crisp procedural mechanical conveyor texture
+const texLoader = new THREE.TextureLoader();
+const roadTex = texLoader.load('./assets/textures/road_combat.jpg');
+roadTex.wrapS = roadTex.wrapT = THREE.RepeatWrapping;
+roadTex.colorSpace = THREE.SRGBColorSpace;
+
+const waterTex = texLoader.load('./assets/textures/canyon_water.jpg');
+waterTex.wrapS = waterTex.wrapT = THREE.MirroredRepeatWrapping;
+waterTex.repeat.set(9, 9);
+waterTex.colorSpace = THREE.SRGBColorSpace;
+
+const cliffTex = texLoader.load('./assets/textures/canyon_cliff.jpg');
+cliffTex.wrapS = cliffTex.wrapT = THREE.MirroredRepeatWrapping;
+cliffTex.repeat.set(2, 6);
+cliffTex.colorSpace = THREE.SRGBColorSpace;
+
+// Crisp procedural chevron conveyor belt texture
+function makeConveyorTex(baseColor, treadColor, chevronColor) {
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 256;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, 256, 256);
+  // Recessed edge shadows
+  const gL = ctx.createLinearGradient(0, 0, 28, 0);
+  gL.addColorStop(0, 'rgba(0,0,0,0.65)'); gL.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gL; ctx.fillRect(0, 0, 28, 256);
+  const gR = ctx.createLinearGradient(256, 0, 228, 0);
+  gR.addColorStop(0, 'rgba(0,0,0,0.65)'); gR.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gR; ctx.fillRect(228, 0, 28, 256);
+  // Horizontal mechanical slats
+  ctx.fillStyle = treadColor;
+  for (let y = 0; y < 256; y += 32) {
+    ctx.fillRect(14, y, 228, 6);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(14, y + 6, 228, 3);
+    ctx.fillStyle = treadColor;
+  }
+  // Directional forward chevrons
+  ctx.strokeStyle = chevronColor;
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  for (let y = 40; y < 256; y += 128) {
+    ctx.beginPath();
+    ctx.moveTo(64, y - 22); ctx.lineTo(128, y + 18); ctx.lineTo(192, y - 22);
+    ctx.stroke();
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1, 9);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const convTexWarm = makeConveyorTex('#2a313b', '#3e4856', 'rgba(79, 210, 255, 0.55)');
+const convTexTactical = makeConveyorTex('#252930', '#383e47', 'rgba(255, 200, 48, 0.72)');
+const convTexCitadel = makeConveyorTex('#231d2e', '#3a304d', 'rgba(180, 120, 255, 0.65)');
+const oldConvTex = texLoader.load('./assets/textures/road_upgrade.jpg');
+oldConvTex.wrapS = oldConvTex.wrapT = THREE.RepeatWrapping;
+oldConvTex.repeat.set(1, 9);
+oldConvTex.colorSpace = THREE.SRGBColorSpace;
+
+// Bridge Deck Geometry with Vertex-Color Curb AO
+function makeDeckGeo(w, len, aoLeft, aoRight) {
+  const g = new THREE.PlaneGeometry(w, len, 8, 1);
+  g.rotateX(-Math.PI * 0.5);
+  const pos = g.attributes.position;
+  const uv = g.attributes.uv;
+  const col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    uv.setXY(i, x / 340, z / 340);
+    const nx = (x / w) + 0.5; // 0..1 left to right
+    let shade = 1.0;
+    if (aoLeft && nx < 0.16) shade = 0.68 + (nx / 0.16) * 0.32;
+    if (aoRight && nx > 0.84) shade = Math.min(shade, 0.68 + ((1 - nx) / 0.16) * 0.32);
+    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = shade;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+const roadMat = new THREE.MeshLambertMaterial({ map: roadTex, vertexColors: true, color: 0xcfc2aa });
+const convMat = new THREE.MeshLambertMaterial({ map: convTexWarm, color: 0xffffff });
+const trimMat = new THREE.MeshLambertMaterial({ color: 0x4b515c });
+const accentTrimMat = new THREE.MeshLambertMaterial({ color: 0x676f7d });
+const slabMat = new THREE.MeshLambertMaterial({ color: 0x3a3d42 });
+
+// Left Combat Deck (x: -320..+46), Right Upgrade Deck (x: +74..+320), Foreground Shared Deck
+const leftDeck = new THREE.Mesh(makeDeckGeo(366, 2320, true, true), roadMat);
+leftDeck.position.set(-137, 0, -640); leftDeck.receiveShadow = true; scene.add(leftDeck);
+const rightDeck = new THREE.Mesh(makeDeckGeo(246, 2320, true, true), roadMat);
+rightDeck.position.set(197, 0, -640); rightDeck.receiveShadow = true; scene.add(rightDeck);
+const foreDeck = new THREE.Mesh(makeDeckGeo(640, 380, true, true), roadMat);
+foreDeck.position.set(0, 0, 710); foreDeck.receiveShadow = true; scene.add(foreDeck);
+
+// Recessed mechanical conveyor belt
+const convBelt = new THREE.Mesh(new THREE.PlaneGeometry(176, 2240), convMat);
+convBelt.rotation.x = -Math.PI * 0.5;
+convBelt.position.set(197, 1.0, -610);
+convBelt.receiveShadow = true;
+scene.add(convBelt);
+
+// Deck thickness slabs
+for (const [w, d, x, z] of [[366, 2320, -137, -640], [246, 2320, 197, -640], [640, 380, 0, 710]]) {
+  const s = new THREE.Mesh(new THREE.BoxGeometry(w, 34, d), slabMat);
+  s.position.set(x, -17.5, z);
+  scene.add(s);
+}
+
+// Outer guardrails
+const railL = new THREE.Mesh(new THREE.BoxGeometry(26, 28, 2700), trimMat);
+railL.position.set(-331, 12, -450); railL.castShadow = true; railL.receiveShadow = true; scene.add(railL);
+const railR = new THREE.Mesh(new THREE.BoxGeometry(26, 28, 2700), trimMat);
+railR.position.set(331, 12, -450); railR.castShadow = true; railR.receiveShadow = true; scene.add(railR);
+
+// Canyon Divider Strips (emissive lane beacons)
+const divStripLMat = new THREE.MeshBasicMaterial({ color: 0xffa630 });
+const divStripRMat = new THREE.MeshBasicMaterial({ color: 0x38d9ff });
+const divStripL = new THREE.Mesh(new THREE.BoxGeometry(6, 7, 2320), divStripLMat);
+divStripL.position.set(45, 5, -640); scene.add(divStripL);
+const divStripR = new THREE.Mesh(new THREE.BoxGeometry(6, 7, 2320), divStripRMat);
+divStripR.position.set(75, 5, -640); scene.add(divStripR);
+
+// Architectural Rhythm Group (stanchions, piers plunging into water, under-deck cross-beams, distant spires)
+const archGroup = new THREE.Group();
+scene.add(archGroup);
+
+const stanchionGeo = new THREE.BoxGeometry(36, 46, 36);
+const capGeo = new THREE.BoxGeometry(42, 8, 42);
+const pierGeo = new THREE.BoxGeometry(46, 250, 56);
+const braceGeo = new THREE.BoxGeometry(680, 18, 28);
+const beaconGeo = new THREE.BoxGeometry(10, 10, 10);
+const beaconMat = new THREE.MeshBasicMaterial({ color: 0xffd23f });
+
+const stanchionList = [];
+for (let z = 720; z >= -1680; z -= 220) {
+  for (const sx of [-333, 333]) {
+    const st = new THREE.Mesh(stanchionGeo, accentTrimMat);
+    st.position.set(sx, 22, z); st.castShadow = true; archGroup.add(st);
+    const cap = new THREE.Mesh(capGeo, trimMat);
+    cap.position.set(sx, 47, z); archGroup.add(cap);
+    const bcn = new THREE.Mesh(beaconGeo, beaconMat);
+    bcn.position.set(sx, 54, z); archGroup.add(bcn);
+    stanchionList.push(st, cap, bcn);
+  }
+  if (z % 440 === 0 || Math.abs(z) % 440 === 280) {
+    for (const px of [-290, 60, 290]) {
+      const pier = new THREE.Mesh(pierGeo, slabMat);
+      pier.position.set(px, -145, z); archGroup.add(pier);
+    }
+    const brace = new THREE.Mesh(braceGeo, trimMat);
+    brace.position.set(0, -34, z); archGroup.add(brace);
+  }
+}
+
+// Distant fog-faded silhouette monoliths / citadel spires for parallax scale
+const spireGroup = new THREE.Group();
+scene.add(spireGroup);
+const spireMat = new THREE.MeshLambertMaterial({ color: 0x5c6878 });
+for (const [x, z, w, h] of [
+  [-920, -1450, 160, 680], [-640, -1650, 120, 520], [720, -1520, 150, 620],
+  [980, -1320, 180, 540], [-1150, -900, 140, 420], [1120, -950, 160, 460],
+]) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), spireMat);
+  m.position.set(x, h * 0.5 - 240, z);
+  spireGroup.add(m);
+}
+
+// Canyon Water + Bridge Shadow Plane on Water
+const waterMat = new THREE.MeshLambertMaterial({ map: waterTex, color: 0x627c6a });
+const waterPlane = new THREE.Mesh(new THREE.PlaneGeometry(4600, 4600), waterMat);
+waterPlane.rotation.x = -Math.PI * 0.5;
+waterPlane.position.set(0, -240, -400);
+scene.add(waterPlane);
+
+// Soft Bridge Shadow cast onto the water below (instantly grounds the 240-unit drop!)
+const waterShadowMat = new THREE.MeshBasicMaterial({ color: 0x081014, transparent: true, opacity: 0.48, depthWrite: false });
+const waterShadow = new THREE.Mesh(new THREE.PlaneGeometry(760, 2800), waterShadowMat);
+waterShadow.rotation.x = -Math.PI * 0.5;
+waterShadow.position.set(-40, -238, -450);
+scene.add(waterShadow);
+
+// Stepped Strata Canyon Cliffs with wet darkened shoreline
+function makeCliff(side) {
+  const g = new THREE.PlaneGeometry(960, 3800, 7, 16);
+  g.rotateX(-Math.PI * 0.5);
+  const pos = g.attributes.position;
+  const col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const t = side < 0 ? (480 - x) / 960 : (x + 480) / 960;
+    // Stepped strata terraces instead of smooth ramp
+    const stepped = Math.floor(t * 4.5) / 4.5 * 0.65 + t * 0.35;
+    const h = -245 + stepped * 430 + Math.sin(z * 0.008 + x * 0.02) * 28;
+    pos.setY(i, h);
+    const wet = Math.max(0.45, Math.min(1.0, (h + 245) / 140));
+    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = wet;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
+}
+const cliffMat = new THREE.MeshLambertMaterial({ map: cliffTex, vertexColors: true, color: 0x9b8e78 });
+const cliffL = new THREE.Mesh(makeCliff(-1), cliffMat);
+cliffL.position.set(-830, 0, -450); scene.add(cliffL);
+const cliffR = new THREE.Mesh(makeCliff(1), cliffMat);
+cliffR.position.set(830, 0, -450); scene.add(cliffR);
+
+// Shootable Translucent Right-Lane Gates
+const gateGroup = new THREE.Group();
+scene.add(gateGroup);
+function addDemoGate(z, colorHex) {
+  const g = new THREE.Group();
+  const postMat = new THREE.MeshLambertMaterial({ color: 0xd0dce8 });
+  const p1 = new THREE.Mesh(new THREE.BoxGeometry(12, 86, 12), postMat); p1.position.set(92, 43, z); g.add(p1);
+  const p2 = new THREE.Mesh(new THREE.BoxGeometry(12, 86, 12), postMat); p2.position.set(302, 43, z); g.add(p2);
+  const topBar = new THREE.Mesh(new THREE.BoxGeometry(222, 10, 14), new THREE.MeshBasicMaterial({ color: colorHex }));
+  topBar.position.set(197, 86, z); g.add(topBar);
+  const pane = new THREE.Mesh(new THREE.PlaneGeometry(200, 78), new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.42, side: THREE.DoubleSide }));
+  pane.position.set(197, 41, z); g.add(pane);
+  gateGroup.add(g);
+}
+addDemoGate(140, 0x38e8ff);
+addDemoGate(-240, 0xffd23f);
+
+// Load real Blender .glb models & showcase preserved accents vs monochrome tint
+const loader = new GLTFLoader();
+const unitMeshes = [];
+const shadowDiscGeo = new THREE.CircleGeometry(18, 12);
+shadowDiscGeo.rotateX(-Math.PI * 0.5);
+const shadowDiscMat = new THREE.MeshBasicMaterial({ color: 0x0a0d14, transparent: true, opacity: 0.42, depthWrite: false });
+
+let preserveAccents = true;
+
+function loadModel(url) {
+  return new Promise((res) => loader.load(url, (gltf) => {
+    let geo = null;
+    gltf.scene.traverse((o) => { if (o.isMesh && !geo) geo = o.geometry.clone(); });
+    res(geo);
+  }));
+}
+
+async function spawnUnits() {
+  const [trooperGeo, knightGeo, bossGeo, sniperGeo, mgGeo] = await Promise.all([
+    loadModel('./assets/models/trooper.glb'),
+    loadModel('./assets/models/knight.glb'),
+    loadModel('./assets/models/boss_knight.glb'),
+    loadModel('./assets/models/wep_sniper.glb'),
+    loadModel('./assets/models/wep_machinegun.glb'),
+  ]);
+
+  function addUnit(geo, x, z, sx, sy, rotY, teamHex, isBoss = false) {
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, color: 0xffffff });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, 0, z);
+    mesh.scale.set(sx, sy, sx);
+    mesh.rotation.y = rotY;
+    mesh.castShadow = true;
+    mesh.userData = { teamColor: new THREE.Color(teamHex), baseGeo: geo, isBoss, phase: Math.random() * 6.28 };
+    scene.add(mesh);
+
+    const blob = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
+    blob.position.set(x, 0.7, z);
+    blob.scale.setScalar(sx / 22);
+    scene.add(blob);
+    mesh.userData.blob = blob;
+
+    unitMeshes.push(mesh);
+    return mesh;
+  }
+
+  // Player Squad (foreground left lane)
+  const squadCoords = [[-130, 560], [-185, 585], [-75, 585], [-230, 620], [-130, 625], [-30, 620], [-175, 660], [-85, 660]];
+  for (const [x, z] of squadCoords) {
+    addUnit(trooperGeo, x, z, 28, 36, Math.PI, 0x2692ff);
+    const wep = new THREE.Mesh(sniperGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    wep.position.set(x + 14, 19, z - 8);
+    wep.scale.setScalar(20);
+    wep.rotation.y = Math.PI * 0.5;
+    scene.add(wep);
+  }
+
+  // Enemy Phalanx + Boss Knight (mid/upper left lane)
+  const boss = addUnit(bossGeo, -135, -40, 80, 100, 0, 0xc81c22, true);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 6; col++) {
+      const ex = -280 + col * 58 + (row % 2) * 14;
+      const ez = 110 + row * 56;
+      const colHex = row === 0 ? 0x8a2be2 : 0xb81d24;
+      addUnit(knightGeo, ex, ez, 21, 29, 0, colHex);
+    }
+  }
+
+  // Floating weapon above legendary gate
+  const gateWep = new THREE.Mesh(mgGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+  gateWep.position.set(197, 74, -240);
+  gateWep.scale.setScalar(68);
+  scene.add(gateWep);
+  unitMeshes.push(gateWep);
+
+  applyModelTinting();
+}
+
+function applyModelTinting() {
+  for (const m of unitMeshes) {
+    if (!m.userData || !m.userData.teamColor) continue;
+    if (preserveAccents) {
+      // Simulate shader tint-masking: keep high-brightness / metallic / gold / visor accents crisp!
+      m.material.color.setHex(0xffffff);
+    } else {
+      // Old behavior: flat multiply destroys gold crests, steel swords & cyan visors
+      m.material.color.copy(m.userData.teamColor);
+    }
+    if (m.userData.blob) m.userData.blob.visible = !preserveAccents;
+  }
+}
+
+// Art Direction Presets
+const PRESETS = {
+  current: {
+    tag: 'BASELINE · CURRENT LIVE GAME',
+    title: 'Current Map (Before)',
+    desc: 'Flat slab bridge, 4.1 combined light intensity washing out shadows, murky olive pea-soup sky/fog matching the water, no piers/stanchions, and monochrome instance-multiplied models.',
+    bullets: [
+      'No sky gradient, no bridge piers, no water shadow',
+      'Over-bright 4.1 lighting flattens 3D forms',
+      'Vertex-color gold/steel/visor accents crushed by flat tinting',
+    ],
+    sky: ['#7d8b6c', '#7d8b6c', '#7d8b6c'],
+    fog: [0x8b9676, 1150, 2650],
+    hemi: [0xeef6ff, 0x7a6a54, 1.2],
+    sun: [0xfff5e4, 2.35, 420, 920, 520],
+    rim: [0xaac8ff, 0.55],
+    road: 0xffffff,
+    water: 0x7a8a68,
+    cliff: 0xffffff,
+    trim: 0x4b4e54,
+    accentTrim: 0x5c6068,
+    beacon: 0xffd23f,
+    divL: 0xff9d2e, divR: 0x38d9ff,
+    convTex: oldConvTex,
+    showArch: false, showSpires: false, showWaterShadow: false, preserveAccents: false,
+  },
+  diorama: {
+    tag: 'OPTION 1 · RECOMMENDED',
+    title: 'Sunlit Stylized Diorama',
+    desc: 'Clash Royale × Orcs Must Die! 3 — warm-horizon-to-blue sky dome, cooler muted stone deck with curb AO, repeating parapet stanchions & stone piers, bridge water shadow, and crisp multi-material models.',
+    bullets: [
+      'Warm key (1.85) + cool sky fill (0.68) + blue rim (0.38) carves sculptural form',
+      'Bridge shadow on darker teal-olive water sells the 240u canyon drop',
+      'Preserved gold crests, steel blades, cyan visors & crisp chevron conveyor',
+    ],
+    sky: ['#dfd1b5', '#8fb6d8', '#4876a8'],
+    fog: [0xd4c6ab, 1250, 2850],
+    hemi: [0xb8dcff, 0x614933, 0.68],
+    sun: [0xffe7c2, 1.85, 440, 620, 460],
+    rim: [0x6ba8ff, 0.42],
+    road: 0xcabca4,
+    water: 0x3f5e56,
+    cliff: 0x9c8c72,
+    trim: 0x525760,
+    accentTrim: 0x737982,
+    beacon: 0xffe37a,
+    divL: 0xff9d2e, divR: 0x38d9ff,
+    convTex: convTexWarm,
+    showArch: true, showSpires: true, showWaterShadow: true, preserveAccents: true,
+  },
+  tactical: {
+    tag: 'OPTION 2 · MAX READABILITY',
+    title: 'High-Contrast Tactical Overpass',
+    desc: 'Last War × Helldivers 2 — cool desaturated slate-concrete highway with yellow hazard curbs, industrial chevron conveyor, steel truss piers, and misty canyon abyss.',
+    bullets: [
+      'Cool slate road (#7a8490) makes gold rarities, fire VFX & blue squads pop instantly',
+      'Crisp yellow industrial conveyor chevrons & hazard-framed lane divider',
+      'Deep misty cool-blue canyon below locks focus onto the combat deck',
+    ],
+    sky: ['#9ab0c4', '#5b7896', '#2b425e'],
+    fog: [0x8ba2b8, 1200, 2750],
+    hemi: [0xc8e0ff, 0x3a424d, 0.65],
+    sun: [0xfff2dc, 1.85, 420, 680, 480],
+    rim: [0x58a6ff, 0.45],
+    road: 0x7e8894,
+    water: 0x263848,
+    cliff: 0x5c6875,
+    trim: 0x39404a,
+    accentTrim: 0xd9a826,
+    beacon: 0xffd23f,
+    divL: 0xffc42e, divR: 0x38e8ff,
+    convTex: convTexTactical,
+    showArch: true, showSpires: true, showWaterShadow: true, preserveAccents: true,
+  },
+  citadel: {
+    tag: 'OPTION 3 · EPIC ATMOSPHERE',
+    title: 'Chiseled Sci-Fi Citadel',
+    desc: 'Deep Rock Galactic: Survivor × Risk of Rain 2 — dramatic amber-dusk key light vs cool indigo shadow fill over a monumental viaduct with glowing violet conduits and distant spires.',
+    bullets: [
+      'Warm amber sun vs deep indigo ambient bounce creates rich dramatic depth',
+      'Monumental fog-faded citadel monoliths frame the horizon',
+      'Glowing purple/cyan energy conduits anchor the split canyon bridge',
+    ],
+    sky: ['#d48a62', '#5b4b7a', '#1c1d3b'],
+    fog: [0x7e5f72, 1150, 2700],
+    hemi: [0x9288e0, 0x452c28, 0.62],
+    sun: [0xffba78, 2.0, 480, 560, 440],
+    rim: [0x8866ff, 0.55],
+    road: 0x9c8e99,
+    water: 0x24213b,
+    cliff: 0x6b5868,
+    trim: 0x342f45,
+    accentTrim: 0x554c73,
+    beacon: 0xd066ff,
+    divL: 0xff7b2e, divR: 0xc866ff,
+    convTex: convTexCitadel,
+    showArch: true, showSpires: true, showWaterShadow: true, preserveAccents: true,
+  },
+};
+
+const BIOME_CYCLE = ['diorama', 'tactical', 'citadel'];
+let activePreset = 'diorama';
+let biomeMode = false;
+let biomeTimer = 0;
+let biomeIdx = 0;
+let orbitCam = false;
+
+function applyPreset(key) {
+  const p = PRESETS[key];
+  updateSkyDome(p.sky[0], p.sky[1], p.sky[2]);
+  scene.fog = new THREE.Fog(p.fog[0], p.fog[1], p.fog[2]);
+  hemiLight.color.setHex(p.hemi[0]); hemiLight.groundColor.setHex(p.hemi[1]); hemiLight.intensity = p.hemi[2];
+  sunLight.color.setHex(p.sun[0]); sunLight.intensity = p.sun[1]; sunLight.position.set(p.sun[2], p.sun[3], p.sun[4]);
+  rimLight.color.setHex(p.rim[0]); rimLight.intensity = p.rim[1];
+  roadMat.color.setHex(p.road);
+  waterMat.color.setHex(p.water);
+  cliffMat.color.setHex(p.cliff);
+  trimMat.color.setHex(p.trim);
+  accentTrimMat.color.setHex(p.accentTrim);
+  beaconMat.color.setHex(p.beacon);
+  divStripLMat.color.setHex(p.divL);
+  divStripRMat.color.setHex(p.divR);
+  convMat.map = p.convTex; convMat.needsUpdate = true;
+  archGroup.visible = p.showArch;
+  spireGroup.visible = p.showSpires;
+  waterShadow.visible = p.showWaterShadow;
+  preserveAccents = p.preserveAccents;
+  applyModelTinting();
+
+  if (!biomeMode) {
+    document.getElementById('cTag').textContent = p.tag;
+    document.getElementById('cTitle').textContent = p.title;
+    document.getElementById('cDesc').textContent = p.desc;
+    document.getElementById('cBullets').innerHTML = p.bullets.map((b) => `<li>${b}</li>`).join('');
+  }
+}
+
+document.querySelectorAll('#toolbar button[data-preset]').forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll('#toolbar button[data-preset]').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const k = btn.dataset.preset;
+    if (k === 'biome') {
+      biomeMode = true; biomeTimer = 0; biomeIdx = 0;
+      document.getElementById('cTag').textContent = 'OPTION 4 · SECTOR ESCALATION';
+      document.getElementById('cTitle').textContent = 'Dynamic Biome-Shifting Sky';
+      document.getElementById('cDesc').textContent = 'Smoothly transitions sky dome, lighting, water tint, conveyor accents, and parapet beacons every 10 waves so each Sector feels like a new world.';
+      document.getElementById('cBullets').innerHTML = '<li>Cycling every 3.5s: Sunlit Diorama → Tactical Overpass → Chiseled Citadel</li><li>Pairs with Option 1/2/3 bridge architecture &amp; preserved model accents</li>';
+      applyPreset(BIOME_CYCLE[0]);
+    } else {
+      biomeMode = false;
+      activePreset = k;
+      applyPreset(k);
+    }
+  };
+});
+
+const btnCam = document.getElementById('btnCam');
+btnCam.onclick = () => {
+  orbitCam = !orbitCam;
+  btnCam.classList.toggle('active', orbitCam);
+  btnCam.textContent = orbitCam ? 'Camera: Orbit 360°' : 'Camera: Game 46°';
+};
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+applyPreset('diorama');
+spawnUnits();
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const t = now * 0.001;
+
+  // Scroll road, conveyor & water
+  roadTex.offset.y = -(t * 0.35) % 1;
+  convMat.map.offset.y = -(t * 0.95) % 1;
+  waterTex.offset.y = -(t * 0.04) % 1;
+
+  if (biomeMode) {
+    biomeTimer += dt;
+    if (biomeTimer > 3.5) {
+      biomeTimer = 0;
+      biomeIdx = (biomeIdx + 1) % BIOME_CYCLE.length;
+      applyPreset(BIOME_CYCLE[biomeIdx]);
+    }
+  }
+
+  // Gentle idle bob on units
+  for (const m of unitMeshes) {
+    if (m.userData && m.userData.teamColor) {
+      m.position.y = Math.abs(Math.sin(t * 5 + m.userData.phase)) * 3.5;
+    } else {
+      m.rotation.y = Math.sin(t * 1.8) * 0.45;
+    }
+  }
+
+  if (orbitCam) {
+    const a = t * 0.38;
+    camera.position.set(Math.sin(a) * 1150, 480 + Math.sin(t * 0.7) * 90, Math.cos(a) * 1150 + 100);
+    camera.lookAt(0, 10, 120);
+  } else {
+    camera.position.set(Math.sin(t * 0.3) * 45, 560, 1340);
+    camera.lookAt(0, 0, 320);
+  }
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

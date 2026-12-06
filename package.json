@@ -7,6 +7,8 @@
     "start": "node server.mjs",
     "test": "node tests/sim.mjs",
     "sim": "node tests/balance-sim.mjs",
+    "sim:meta": "node tests/balance-sim.mjs --mode=meta --runs=6 --max-wave=20",
+    "sim:freeze": "node tests/balance-sim.mjs --mode=freeze",
     "sim:deep": "node tests/balance-sim.mjs --mode=deep --max-wave=1000",
     "sim:overflow": "node tests/balance-sim.mjs --mode=deep --max-wave=1000 --immortal"
   }

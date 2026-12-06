@@ -8,7 +8,7 @@ const MAX_BULLETS = 2200;
 const MAX_ENEMY_BULLETS = 450;
 const MAX_PARTICLES = 1400;
 const MAX_RINGS = 80;
-const MAX_LIVE_ENEMIES = 650;
+const MAX_LIVE_ENEMIES = 1800;
 
 export class Game {
   constructor(renderer, overlay, audio, ui) {
@@ -38,6 +38,7 @@ export class Game {
     this.pickups = [];
     this.hazards = [];
     this.particles = [];
+    this.debris = [];
     this.rings = [];
     this.beams = [];
     this.floatTexts = [];
@@ -210,6 +211,7 @@ export class Game {
     this.pickups.length = 0;
     this.hazards.length = 0;
     this.particles.length = 0;
+    this.debris.length = 0;
     this.rings.length = 0;
     this.beams.length = 0;
     this.floatTexts.length = 0;
@@ -315,9 +317,9 @@ export class Game {
     }
 
     const isBoss = n % 5 === 0;
-    const totalCount = Math.min(1100, Math.floor((58 + 20 * n + Math.pow(n, 1.24) * 4.0) * (isBoss ? 0.72 : 1)));
+    const totalCount = 1800;
 
-    const avail = Object.entries(ENEMY_TYPES).filter(([, def]) => n >= def.minWave);
+    const avail = Object.entries(ENEMY_TYPES).filter(([k, def]) => k !== 'colossus' && n >= def.minWave);
     // Telegraphed Wave Archetype on non-boss waves (Wave 2+) with Counter-Pick Weapon Gate
     const eligibleArch = !isBoss ? WAVE_ARCHETYPES.filter((a) => n >= a.minWave) : [];
     const arch = eligibleArch.length > 0 ? eligibleArch[(n - 2) % eligibleArch.length] : null;
@@ -339,12 +341,20 @@ export class Game {
       });
       this.spawnQueue.push(kind);
     }
+    // Inject 1..4 occasional colossal Siege Titans (100x Shambler HP!) lumbering out of the portal on Wave 2+
+    if (n >= 2) {
+      const colCount = Math.min(4, Math.floor((n + 1) / 3));
+      for (let c = 0; c < colCount; c++) {
+        const idx = Math.floor(this.spawnQueue.length * (0.28 + (c + 0.5) / (colCount + 0.8) * 0.58));
+        this.spawnQueue.splice(clamp(idx, 20, this.spawnQueue.length), 0, 'colossus');
+      }
+    }
     this.spawnTimer = 0.08;
     // Spawn 3 right-side gates on regular waves (4 on boss waves): 1 Counter-Pick Weapon Gate + Upgrade Gates
     const minRar = this.pendingBossReward ? Math.min(4, 2 + Math.floor(n / 25)) : 0;
     this.pendingBossReward = false;
     const usedIds = [];
-    const gateStarts = isBoss ? [-140, -520, -900, -1280] : [-120, -480, -840];
+    const gateStarts = isBoss ? [-100, -480, -860, -1240] : [-40, -420, -800];
     const weaponIdx = (n - 1) % gateStarts.length;
     const counterWeapon = arch ? pick(arch.counters) : null;
     for (let gi = 0; gi < gateStarts.length; gi++) {
@@ -407,6 +417,32 @@ export class Game {
       size, r: rgb[0], g: rgb[1], b: rgb[2],
       life, maxLife: life,
     });
+  }
+
+  spawnDebris(x, y, z, rgb, count = 6, sizeScale = 1.0) {
+    for (let i = 0; i < count; i++) {
+      if (this.debris.length >= 110) this.debris.shift();
+      const ang = rand(0, Math.PI * 2);
+      const spd = rand(65, 230) * sizeScale;
+      const sx = rand(9, 20) * sizeScale;
+      const sy = rand(6, 15) * sizeScale;
+      const sz = rand(6, 14) * sizeScale;
+      this.debris.push({
+        kind: Math.random() < 0.28 ? 'diamond' : 'box',
+        x: x + rand(-28, 28),
+        y: y + rand(-22, 22),
+        z: z + rand(-18, 28),
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        vz: rand(140, 310),
+        rx: rand(0, 6.28), ry: rand(0, 6.28), rz: rand(0, 6.28),
+        vrx: rand(-9, 9), vry: rand(-9, 9), vrz: rand(-9, 9),
+        sx, sy, sz,
+        r: rgb[0], g: rgb[1], b: rgb[2],
+        life: rand(1.1, 2.0),
+        maxLife: 2.0,
+      });
+    }
   }
 
   spawnRing(x, y, maxR, rgb, life = 0.4) {
@@ -476,7 +512,7 @@ export class Game {
   }
 
   getRecruitCost() {
-    return Math.round((30 + 18 * this.recruits) * (1 + Math.floor(this.wave / 15) * 0.25));
+    return Math.round((20 + 16 * this.recruits) * (1 + Math.floor(this.wave / 15) * 0.25));
   }
 
   addXp(rawAmount) {
@@ -506,22 +542,7 @@ export class Game {
       this.addFloatText(this.squad.x, this.squad.y, 75, pw.name + '!', pw.color, 20);
       this.spawnRing(this.squad.x, this.squad.y, 130, pw.rgb, 0.5);
       this.audio.powerUp();
-      if (pw.id === 'nuke') {
-        this.hitstop = 0.055;
-        this.addShake(20);
-        this.audio.explode(true);
-        this.enemyBullets.length = 0;
-        const nukeDmg = Math.max(500 * this.diff.hp, this.estimateDps() * 4.5);
-        for (const e of [...this.enemies]) {
-          if (e.hp <= 0) continue;
-          e.hp -= nukeDmg;
-          e.flash = 0.15;
-          if (e.hp <= 0) this.killEnemy(e);
-        }
-        if (this.boss) {
-          this.boss.takeDamage(this.boss.maxHp * 0.06, this);
-        }
-      } else if (pw.id === 'overdrive') {
+      if (pw.id === 'overdrive') {
         this.odCharge = Math.min(100, this.odCharge + 55);
         if (this.odCharge >= 100) this.triggerOverdrive();
       } else {
@@ -797,8 +818,37 @@ export class Game {
 
   _damageEnemy(e, rawDmg, critLv = 0, noRecurse = false) {
     if (e.hp <= 0) return;
+
+    // Siege Colossus Portal Rift Shield: 92% damage reduction while emerging from the portal (y < -820)
+    if (e.def.colossus && e.y < -820) {
+      rawDmg *= 0.08;
+    }
+
     e.hp -= rawDmg;
     e.flash = 0.09;
+
+    // Progressive 3D Breakaway Armor Chunks on Siege Colossus!
+    if (e.def.colossus && e.hp > 0) {
+      const hpFrac = e.hp / Math.max(1, e.maxHp);
+      const prevStage = e.breakStage || 0;
+      const newStage = hpFrac <= 0.20 ? 4 : hpFrac <= 0.40 ? 3 : hpFrac <= 0.60 ? 2 : hpFrac <= 0.80 ? 1 : 0;
+      if (newStage > prevStage) {
+        e.breakStage = newStage;
+        const labels = ['', 'ARMOR CRACKED!', 'PAULDRON SHATTERED!', 'CORE EXPOSED!', 'CRITICAL MELTDOWN!'];
+        this.addFloatText(e.x, e.y, e.scaleY + 26, labels[newStage], '#ff9d2e', 20);
+        this.addShake(5.5);
+        this.audio.explode(false);
+        this.spawnRing(e.x, e.y, 95, [1.0, 0.55, 0.16], 0.4);
+        // Blast off obsidian plates, gold trim chunks & glowing molten shards
+        this.spawnDebris(e.x, e.y, e.scaleY * (0.35 + newStage * 0.14), [0.18, 0.17, 0.22], 5, 1.25);
+        this.spawnDebris(e.x, e.y, e.scaleY * (0.45 + newStage * 0.12), [0.98, 0.80, 0.28], 3, 1.05);
+        this.spawnDebris(e.x, e.y, e.scaleY * 0.62, [1.0, 0.36, 0.10], 3, 0.9);
+      } else if (e.y >= -820 && Math.random() < 0.12) {
+        // Occasional smaller armor flakes chipped off under heavy fire
+        const col = Math.random() < 0.35 ? [0.98, 0.80, 0.28] : [0.22, 0.20, 0.26];
+        this.spawnDebris(e.x, e.y, rand(40, e.scaleY * 0.85), col, 1, 0.65);
+      }
+    }
 
     // Floating damage text (sampled when super busy so screen stays readable)
     if (critLv >= 1 || this.floatTexts.length < 48 || Math.random() < 0.22) {
@@ -872,8 +922,20 @@ export class Game {
     // Auto-collect XP immediately on kill (no walking over drops needed)
     this.addXp(e.coins * 0.42 * this.stats.coinMult);
 
-    // Death sparks
-    for (let i = 0; i < 4; i++) this.spawnSpark(e.x, e.y, 14, e.def.color, 1.0);
+    // Death sparks (extra spectacle + guaranteed power-up when felling a Siege Colossus!)
+    if (e.def.colossus) {
+      this.addShake(11);
+      this.audio.explode(true);
+      this.spawnRing(e.x, e.y, 140, [1.0, 0.52, 0.14], 0.55);
+      this.addFloatText(e.x, e.y, 95, 'COLOSSUS FELLED!', '#ffe37a', 22);
+      for (let i = 0; i < 14; i++) this.spawnSpark(e.x, e.y, 24, [1.0, 0.62, 0.18], 1.5);
+      this.spawnDebris(e.x, e.y, e.scaleY * 0.55, [0.18, 0.17, 0.22], 8, 1.45);
+      this.spawnDebris(e.x, e.y, e.scaleY * 0.72, [0.98, 0.80, 0.28], 5, 1.25);
+      this.spawnDebris(e.x, e.y, e.scaleY * 0.60, [1.0, 0.36, 0.10], 5, 1.1);
+      this.pickups.push(new Pickup(e.x, e.y, 'power', 1, (Math.random() * POWERUPS.length) | 0));
+    } else {
+      for (let i = 0; i < 4; i++) this.spawnSpark(e.x, e.y, 14, e.def.color, 1.0);
+    }
 
     // Splitter spawns 3 mini-stalkers
     if (e.def.splits && this.enemies.length < MAX_LIVE_ENEMIES) {
@@ -886,9 +948,17 @@ export class Game {
       }
     }
 
-    // Volatile Kills perk
-    if (this.perks.explodeDeath > 0) {
-      this.explode(e.x, e.y, 68, e.maxHp * (0.28 + this.perks.explodeDeath * 0.14), e.def.color, true);
+    // Volatile Kills perk (queued into delayedBlasts to prevent call-stack overflow on 1,800-enemy chain reactions!)
+    if (this.perks.explodeDeath > 0 && this.delayedBlasts.length < 48) {
+      this.delayedBlasts.push({
+        delay: 0.025,
+        x: e.x,
+        y: e.y,
+        radius: 68,
+        dmg: e.maxHp * (0.28 + this.perks.explodeDeath * 0.14),
+        rgb: e.def.color,
+        exclude: null,
+      });
     }
 
     // Nanite Siphon perk
@@ -1108,6 +1178,8 @@ export class Game {
           e.y += (dy / d) * push;
         }
       });
+      const sepMaxX = e.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - e.radius : W - 22;
+      e.x = clamp(e.x, 22, sepMaxX);
       if (!e.update(dt, this)) {
         const idx = this.enemies.indexOf(e);
         if (idx !== -1) this.enemies.splice(idx, 1);
@@ -1333,19 +1405,19 @@ export class Game {
       if (this.spawnQueue.length > 0) {
         this.spawnTimer -= dt;
         if (this.spawnTimer <= 0 && this.enemies.length < MAX_LIVE_ENEMIES) {
-          // Spawn massive shoulder-to-shoulder phalanx rows down the Left Combat Deck
-          const cols = Math.min(this.spawnQueue.length, 10 + Math.min(4, Math.floor((this.wave - 1) / 3)));
-          const laneLeft = 32;
-          const laneRight = 352;
+          // Spawn dense 22-wide shoulder-to-shoulder phalanx rows rapidly to pack the bridge
+          const cols = Math.min(this.spawnQueue.length, 22);
+          const laneLeft = 28;
+          const laneRight = 356;
           const stepX = cols > 1 ? (laneRight - laneLeft) / (cols - 1) : 0;
           const rowY = SPAWN_FAR + rand(15, 50);
           for (let i = 0; i < cols; i++) {
             const kind = this.spawnQueue.pop();
-            const ex = laneLeft + i * stepX + rand(-3, 3);
-            const ey = rowY + rand(-5, 5);
+            const ex = laneLeft + i * stepX + rand(-5, 5);
+            const ey = rowY + rand(-8, 8);
             this.enemies.push(new Enemy(kind, ex, ey, this.diff));
           }
-          this.spawnTimer = Math.max(0.28, 0.78 - this.wave * 0.025);
+          this.spawnTimer = 0.14;
         }
       }
 
@@ -1516,6 +1588,8 @@ export class Game {
           const spd = Math.hypot(b.vx, b.vy) || 1;
           hitTarget.x += (b.vx / spd) * 8 * b.kb;
           hitTarget.y += (b.vy / spd) * 8 * b.kb;
+          const kbMaxX = hitTarget.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - hitTarget.radius : W - 22;
+          hitTarget.x = clamp(hitTarget.x, 22, kbMaxX);
         }
         if (b.blast > 0) this._bulletBlast(b, dmg, hitTarget);
 
@@ -1640,6 +1714,25 @@ export class Game {
       p.z = Math.max(0, p.z + p.vz * dt);
       p.vz -= 420 * dt;
     }
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const d = this.debris[i];
+      d.life -= dt;
+      if (d.life <= 0) { this.debris.splice(i, 1); continue; }
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
+      d.vz -= 640 * dt;
+      d.rx += d.vrx * dt;
+      d.ry += d.vry * dt;
+      d.rz += d.vrz * dt;
+      if (d.z < d.sy * 0.5) {
+        d.z = d.sy * 0.5;
+        d.vz = Math.abs(d.vz) * 0.38;
+        d.vx *= 0.65;
+        d.vy *= 0.65;
+        d.vrx *= 0.6; d.vry *= 0.6; d.vrz *= 0.6;
+      }
+    }
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
       r.life -= dt;
@@ -1681,8 +1774,10 @@ export class Game {
   medalsEarned() {
     const bounty = 1 + (this.save.up.bounty || 0) * 0.15;
     const ascMult = Math.pow(1.5, this.save.asc.asc_medals || 0);
-    const base = Math.floor(this.totalCoins / 18) + this.wave * 3 + this.bossKills * 12;
-    return Math.max(2, Math.round(base * bounty * ascMult));
+    // Wave & boss milestone-driven payout (logarithmic coin bonus so 1,800-enemy waves don't flood medals)
+    const coinBonus = Math.floor(Math.log2(1 + this.totalCoins / 500) * 4);
+    const base = coinBonus + this.wave * 4 + this.bossKills * 10;
+    return Math.max(3, Math.round(base * bounty * ascMult));
   }
 
   // Ascension needs Level 50 reached again since the last Ascension, so it can't be repeated for free Cores
@@ -1804,7 +1899,11 @@ export class Game {
         r.pushRing(ring.x, ring.y, ring.r, ring.rgb[0], ring.rgb[1], ring.rgb[2], clamp(ring.life / ring.maxLife, 0, 1));
       }
 
-      // Sparks
+      // Sparks & Tumbling 3D Breakaway Armor Debris
+      for (const d of this.debris) {
+        const s = Math.min(1, d.life * 2.5);
+        r.pushMesh(d.kind, d.x, d.y, d.z, d.sx * s, d.sy * s, d.sz * s, d.ry, d.r, d.g, d.b, 1, 0.5, d.rx, d.rz);
+      }
       for (const p of this.particles) {
         r.pushGlow(p.x, p.y, p.z, p.size, p.r, p.g, p.b, clamp(p.life / p.maxLife, 0, 1));
       }

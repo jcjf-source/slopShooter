@@ -16,7 +16,7 @@ globalThis.localStorage = {
 };
 
 import { Game } from '../src/game.js';
-import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, computeWeaponProfile, getStatSynergy } from '../src/data.js';
+import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, UPGRADES, ASCENSION_NODES, computeWeaponProfile, getStatSynergy } from '../src/data.js';
 import { Boss, GatePair, armorTaken } from '../src/entities.js';
 import { DIVIDER_X, DIVIDER_Y_MAX, clamp, fmtNum, waveScale, weightedPick } from '../src/utils.js';
 
@@ -79,11 +79,11 @@ function createHeadlessGame() {
     beginFrame() {}, pushMesh() {}, pushGate() {}, pushGlow() {}, pushStreak() {}, pushRing() {}, render() {},
   };
   const overlay = { draw() {} };
-  const audio = {
-    unlock() {}, setMute() {}, shoot() {}, hit() {}, kill() {}, coin() {},
-    gateTick() {}, gateClaim() {}, explode() {}, dash() {}, overdrive() {},
-    levelUp() {}, bossWarn() {}, bossPhase() {}, hurt() {}, merge() {}, updateMusic() {},
-  };
+  const audio = new Proxy({
+    gateClaim() {}, gateTick() {},
+  }, {
+    get(target, prop) { return prop in target ? target[prop] : () => {}; },
+  });
   const ui = {
     toast() {}, showBanner() {}, showDraft() {}, hideDraft() {},
     showGameOver() {}, syncOverlays() {}, updateHud() {}, syncButtons() {},
@@ -300,9 +300,15 @@ function drivePlayer(game, input, policy, lockedWeapon = null) {
 // ============================================================================
 // Single Run Simulator
 // ============================================================================
-function simulateRun({ policy = 'balanced', seed = 1337, maxWave = 15, maxSeconds = 600, lockedWeapon = null, fast = false } = {}) {
+function simulateRun({ policy = 'balanced', seed = 1337, maxWave = 15, maxSeconds = 600, lockedWeapon = null, fast = false, existingGame = null, startWave = 1 } = {}) {
   setSeed(seed);
-  const { game, input } = createHeadlessGame();
+  let game, input;
+  if (existingGame) {
+    game = existingGame.game;
+    input = existingGame.input;
+  } else {
+    ({ game, input } = createHeadlessGame());
+  }
   if (fast) {
     // Strip pure-visual allocations (sparks, rings, floatTexts, beams) for ~4x faster real-physics sim
     game.spawnSpark = () => {};
@@ -311,7 +317,7 @@ function simulateRun({ policy = 'balanced', seed = 1337, maxWave = 15, maxSecond
     game.addFloatText = () => {};
     game.beams.push = () => 0;
   }
-  game.startRun(1);
+  game.startRun(startWave);
   if (lockedWeapon) {
     game.weaponId = lockedWeapon;
     game.weaponRar = 0;
@@ -597,10 +603,10 @@ function collectWarnings(policyGroups, weaponRows) {
 // Ultra-Fast Deep-Wave Macro Simulator (Wave 1 -> 1,000+ in milliseconds!)
 // Uses exact Game, waveScale, ENEMY_TYPES, Boss, GatePair, RARITIES & Build formulas
 // ============================================================================
-function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, lockedWeapon = null, immortal = false } = {}) {
+function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, lockedWeapon = null, immortal = false, existingGame = null, startWave = 1, freezeAtWave = null } = {}) {
   setSeed(seed);
-  const { game } = createHeadlessGame();
-  game.startRun(1);
+  const game = existingGame || createHeadlessGame().game;
+  game.startRun(startWave);
   if (lockedWeapon) {
     game.weaponId = lockedWeapon;
     game.weaponRar = 0;
@@ -615,11 +621,11 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
   let totalKills = 0;
   let totalBosses = 0;
 
-  for (let w = 1; w <= maxWave; w++) {
+  for (let w = startWave; w <= maxWave; w++) {
     game.wave = w;
     game.diff = waveScale(w);
     const isBoss = w % 5 === 0;
-    const enemyCount = Math.min(1100, Math.floor((58 + 20 * w + Math.pow(w, 1.24) * 4.0) * (isBoss ? 0.72 : 1)));
+    const enemyCount = 1800;
 
     // Compute exact expected wave HP, enemy damage, and coin yield using real ENEMY_TYPES weights
     const avail = Object.entries(ENEMY_TYPES).filter(([, def]) => w >= def.minWave);
@@ -651,62 +657,90 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
       bossHp = boss.maxHp;
     }
 
-    // Real squad DPS using exact computeWeaponProfile + estimateDps
-    const realDps = Math.max(1, game.estimateDps() * 4);
-    const totalHp = waveHp + bossHp;
-    const ttk = totalHp / realDps;
-
-    // Check NaN / Infinity overflow
-    if (!Number.isFinite(realDps) || !Number.isFinite(totalHp) || !Number.isFinite(game.squad.count)) {
-      anomalies.push(`Wave ${w}: Numeric overflow (DPS=${realDps}, HP=${totalHp}, Squad=${game.squad.count})`);
-      diedOnWave = w;
-      break;
-    }
-
-    // Estimate squad attrition when TTK exceeds safe clear window (~26s regular, ~48s boss)
-    const safeWindow = isBoss ? 48 : 26;
-    if (ttk > safeWindow) {
-      const excessSec = ttk - safeWindow;
-      const incomingDmg = excessSec * avgEnemyDmg * (isBoss ? 2.4 : 1.6);
-      const armorMult = armorTaken(game.stats.armor);
-      const lostSoldiers = Math.ceil((incomingDmg * armorMult) / 30);
-      game.squad.lose(lostSoldiers);
-      if (immortal && game.squad.count <= 0) game.squad.add(1);
-      if (game.squad.count <= 0) {
-        diedOnWave = w;
-        snapshots.push({
-          wave: w, ttk: +ttk.toFixed(1), squad: 0, dps: realDps,
-          waveHp: totalHp, weapon: game.weaponId, rar: RARITIES[game.weaponRar].name,
-          mk: game.weaponMk, level: game.level, note: 'DIED',
-        });
-        break;
-      }
-    }
-
-    totalKills += enemyCount;
-    if (isBoss) {
-      totalBosses++;
-      game.pendingBossReward = true;
-      const soldierBonus = Math.max(8, Math.round((8 + Math.floor(w / 5) * 4) * game.stats.recruitMult));
-      game.squad.add(soldierBonus);
-      waveCoins += 30 * game.diff.coin;
-    }
-
-    // Right-side gates: generate real GatePairs (3 regular, 4 boss) & apply build-smart choices
+    // Right-side gates arrive DURING the wave (3 regular, 4 boss) alongside mid-wave kills, coins, recruits & drafts!
     const minRar = game.pendingBossReward ? Math.min(4, 2 + Math.floor(w / 25)) : 0;
     game.pendingBossReward = false;
     const numGates = isBoss ? 4 : 3;
     const weaponIdx = (w - 1) % numGates;
     const usedIds = [];
+    const totalHp = waveHp + bossHp;
+    let remHp = totalHp;
+    let elapsedTtk = 0;
+    let realDps = Math.max(1, game.estimateDps() * 4);
+    const safeWindow = isBoss ? 68 : 44; // half-speed slow-marching hordes take ~44s to overwhelm the bridge
+    let waveDead = false;
+
     for (let gi = 0; gi < numGates; gi++) {
+      // Mid-wave combat slice before this gate arrives (factoring pierce & blast AoE into dense 1800-enemy hordes)
+      const wDef = WEAPON_MAP[game.weaponId];
+      const hordeMult = 1 + Math.min(6, (wDef.pierce + game.perks.pierce) * 0.75) + (wDef.blast > 0 ? wDef.blast * 0.055 : 0);
+      realDps = Math.max(1, game.estimateDps() * 4 * hordeMult);
+      const sliceHp = totalHp / numGates;
+      const sliceTtk = sliceHp / realDps;
+      elapsedTtk += sliceTtk;
+      remHp = Math.max(0, remHp - sliceHp);
+
+      if (!Number.isFinite(realDps) || !Number.isFinite(totalHp) || !Number.isFinite(game.squad.count)) {
+        anomalies.push(`Wave ${w}: Numeric overflow (DPS=${realDps}, HP=${totalHp}, Squad=${game.squad.count})`);
+        diedOnWave = w;
+        waveDead = true;
+        break;
+      }
+
+      // Apply mid-wave attrition if cumulative TTK exceeds the bridge approach window
+      if (elapsedTtk > safeWindow) {
+        const excessSec = Math.min(sliceTtk, elapsedTtk - safeWindow);
+        const incomingDmg = excessSec * avgEnemyDmg * (isBoss ? 2.4 : 1.6);
+        const armorMult = armorTaken(game.stats.armor);
+        const lostSoldiers = Math.ceil((incomingDmg * armorMult) / 30);
+        game.squad.lose(lostSoldiers);
+        if (immortal && game.squad.count <= 0) game.squad.add(1);
+        if (game.squad.count <= 0) {
+          diedOnWave = w;
+          const partialKills = Math.round(enemyCount * Math.min(1, (safeWindow * realDps) / Math.max(1, totalHp)));
+          totalKills += partialKills;
+          snapshots.push({
+            wave: w, ttk: +elapsedTtk.toFixed(1), squad: 0, dps: realDps,
+            waveHp: totalHp, weapon: game.weaponId, rar: RARITIES[game.weaponRar].name,
+            mk: game.weaponMk, level: game.level, note: 'DIED',
+          });
+          waveDead = true;
+          break;
+        }
+      }
+
+      // Mid-wave kills, coins, Auto-Recruit & Level-Up Perks (skipped once frozen at freezeAtWave!)
+      const isFrozen = freezeAtWave !== null && w > freezeAtWave;
+      if (!isFrozen) {
+        const sliceCoins = (waveCoins / numGates) * game.stats.coinMult;
+        game.coins += sliceCoins;
+        game.xp += sliceCoins * 0.42 * game.stats.xpMult;
+        let recruitsSlice = 0;
+        while (policy !== 'afk' && game.coins >= game.getRecruitCost() && recruitsSlice < 4) {
+          game.recruit();
+          recruitsSlice++;
+        }
+        while (game.xp >= game.xpNext) {
+          game.xp -= game.xpNext;
+          game.level++;
+          game.xpNext = Math.floor(55 * Math.pow(game.level, 1.55));
+          game.squad.add(1);
+          game.pendingDrafts++;
+          game.openDraft();
+          if (game.state === 'draft' && game.draftChoices.length > 0) {
+            game.pickDraft(chooseBestDraft(game.draftChoices, policy, game.weaponId));
+          }
+        }
+      }
+
+      // Claim & pump arriving Right-Lane Gate (skipped once frozen at freezeAtWave!)
       const gp = new GatePair(w, game, minRar, -200, usedIds, gi === weaponIdx);
       usedIds.push(gp.slot.def.id);
-      if (policy === 'afk' || policy === 'no_gates') continue;
+      if (isFrozen || policy === 'afk' || policy === 'no_gates') continue;
       if (policy === 'random' && Math.random() < 0.5) continue;
       if (policy !== 'all_gates' && policy !== 'random' && !isGateBeneficial(gp, game, lockedWeapon)) continue;
 
       if (gp.slot.weapon) {
-        // Pump ~1.5s of fire into claimed gate
         gp.slot.pump(realDps * 1.5, game);
         gp.slot.apply(game);
       } else {
@@ -716,24 +750,17 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
       }
     }
 
-    // Coins, Recruits & XP / Level-Up Drafts
-    const gainedCoins = waveCoins * game.stats.coinMult;
-    game.coins += gainedCoins;
-    game.xp += gainedCoins * 0.42 * game.stats.xpMult;
-    let recruitsThisWave = 0;
-    while (policy !== 'afk' && game.coins >= game.getRecruitCost() && recruitsThisWave < 5) {
-      game.recruit();
-      recruitsThisWave++;
-    }
-    while (game.xp >= game.xpNext) {
-      game.xp -= game.xpNext;
-      game.level++;
-      game.xpNext = Math.floor(55 * Math.pow(game.level, 1.55));
-      game.squad.add(1);
-      game.pendingDrafts++;
-      game.openDraft();
-      if (game.state === 'draft' && game.draftChoices.length > 0) {
-        game.pickDraft(chooseBestDraft(game.draftChoices, policy, game.weaponId));
+    if (waveDead) break;
+    const ttk = elapsedTtk;
+
+    totalKills += enemyCount;
+    if (isBoss) {
+      totalBosses++;
+      game.pendingBossReward = true;
+      if (freezeAtWave === null || w <= freezeAtWave) {
+        const soldierBonus = Math.max(8, Math.round((8 + Math.floor(w / 5) * 4) * game.stats.recruitMult));
+        game.squad.add(soldierBonus);
+        game.coins += 30 * game.diff.coin * game.stats.coinMult;
       }
     }
 
@@ -802,10 +829,217 @@ function printDeepReport(res) {
 }
 
 // ============================================================================
+// Multi-Run Meta-Progression Simulator (Armory Medal Spending & Ascension)
+// Tests whether "spending medals on whatever" matches or lags strategic builds!
+// ============================================================================
+const OPTIMAL_ARMORY = [
+  'reserves', 'damage', 'mk_start', 'fieldkit', 'multi', 'crit', 'crit_mult',
+  'drones', 'gate_amp', 'bounty', 'coin_gain', 'armor', 'boss_bane', 'overdrive',
+];
+const ECON_ARMORY = ['bounty', 'coin_gain', 'xp_gain', 'gate_amp', 'reserves', 'damage', 'mk_start', 'fieldkit', 'multi'];
+
+function spendArmoryMedals(game, spendPolicy) {
+  if (spendPolicy === 'no_armory') return 0;
+  let bought = 0;
+  for (let guard = 0; guard < 200; guard++) {
+    const affordable = UPGRADES.filter((u) => {
+      const L = game.save.up[u.id] || 0;
+      return L < u.max && game.save.medals >= u.cost(L);
+    });
+    if (affordable.length === 0) break;
+
+    let pickUp = null;
+    if (spendPolicy === 'random_spend') {
+      pickUp = affordable[(Math.random() * affordable.length) | 0];
+    } else if (spendPolicy === 'cheapest_spend') {
+      affordable.sort((a, b) => a.cost(game.save.up[a.id] || 0) - b.cost(game.save.up[b.id] || 0));
+      pickUp = affordable[0];
+    } else {
+      const order = spendPolicy === 'econ_first' ? ECON_ARMORY : OPTIMAL_ARMORY;
+      // Optimal build avoids Drill Sergeant (ROF) since starter Pulse Rifle is nerfed by ROF!
+      const filtered = spendPolicy === 'optimal_build' ? affordable.filter((u) => u.id !== 'rof') : affordable;
+      const pool = filtered.length > 0 ? filtered : affordable;
+      pool.sort((a, b) => {
+        const ra = order.indexOf(a.id);
+        const rb = order.indexOf(b.id);
+        const sa = (ra === -1 ? 99 : ra) + (game.save.up[a.id] || 0) * 0.45;
+        const sb = (rb === -1 ? 99 : rb) + (game.save.up[b.id] || 0) * 0.45;
+        return sa - sb;
+      });
+      pickUp = pool[0];
+    }
+    const L = game.save.up[pickUp.id] || 0;
+    const cost = pickUp.cost(L);
+    game.save.medals -= cost;
+    game.save.up[pickUp.id] = L + 1;
+    bought++;
+  }
+
+  // Spend Ascension Cores if any
+  for (let guard = 0; guard < 50; guard++) {
+    const aff = ASCENSION_NODES.filter((n) => {
+      const L = game.save.asc[n.id] || 0;
+      return L < n.max && game.save.cores >= n.cost(L);
+    });
+    if (aff.length === 0) break;
+    const node = spendPolicy === 'random_spend' ? aff[(Math.random() * aff.length) | 0] : aff[0];
+    const L = game.save.asc[node.id] || 0;
+    game.save.cores -= node.cost(L);
+    game.save.asc[node.id] = L + 1;
+  }
+  game.writeSave();
+  return bought;
+}
+
+function simulateMetaProgression({ spendPolicy = 'random_spend', runs = 6, maxWave = 25, seed = 1337 } = {}) {
+  setSeed(seed);
+  const ctx = createHeadlessGame();
+  const { game } = ctx;
+  const runWaves = [];
+  let totalMedalsEarned = 0;
+  let totalBought = 0;
+  let ascensions = 0;
+
+  for (let r = 1; r <= runs; r++) {
+    const res = simulateRun({
+      policy: 'casual', // realistic human playstyle (not hyper-optimal frame-perfect AI)
+      seed: seed + r * 131,
+      maxWave,
+      maxSeconds: 360,
+      fast: true,
+      existingGame: ctx,
+      startWave: 1,
+    });
+    runWaves.push(res.waveReached);
+
+    // Award real end-of-run Medals via game.medalsEarned() & update persistent save
+    const earned = game.medalsEarned();
+    game.save.medals += earned;
+    totalMedalsEarned += earned;
+    game.save.runs = (game.save.runs || 0) + 1;
+    game.save.kills = (game.save.kills || 0) + res.kills;
+    if (res.waveReached > game.save.bestWave) game.save.bestWave = res.waveReached;
+    for (let s = 11; s <= res.waveReached; s += 10) {
+      if (!game.save.unlockedSectors.includes(s)) game.save.unlockedSectors.push(s);
+    }
+    game.save.unlockedSectors.sort((a, b) => a - b);
+
+    if (spendPolicy !== 'no_armory' && game.canAscend && game.canAscend()) {
+      game.ascend();
+      ascensions++;
+    }
+    totalBought += spendArmoryMedals(game, spendPolicy);
+  }
+
+  return {
+    spendPolicy,
+    r1: runWaves[0] || 0,
+    r3: runWaves[Math.min(2, runWaves.length - 1)] || 0,
+    r5: runWaves[Math.min(4, runWaves.length - 1)] || 0,
+    r10: runWaves[Math.min(9, runWaves.length - 1)] || 0,
+    rEnd: runWaves[runWaves.length - 1] || 0,
+    bestWave: Math.max(...runWaves),
+    totalMedalsEarned,
+    totalBought,
+    ascensions,
+  };
+}
+
+function printMetaReport(rows, runs) {
+  console.log(`\n=== MULTI-RUN META-PROGRESSION SIM (${runs} Consecutive Runs, Persistent Armory & Ascension) ===`);
+  console.log(
+    pad('Spend Policy', 16) +
+    pad('Run1', 6, true) +
+    pad('Run3', 6, true) +
+    pad('Run5', 6, true) +
+    pad('Run10', 7, true) +
+    pad(`Run${runs}`, 7, true) +
+    pad('BestW', 7, true) +
+    pad('Medals', 10, true) +
+    pad('Buys', 6, true) +
+    pad('Asc', 5, true)
+  );
+  console.log('-'.repeat(78));
+  for (const r of rows) {
+    console.log(
+      pad(r.spendPolicy, 16) +
+      pad(r.r1, 6, true) +
+      pad(r.r3, 6, true) +
+      pad(r.r5, 6, true) +
+      pad(r.r10, 7, true) +
+      pad(r.rEnd, 7, true) +
+      pad(r.bestWave, 7, true) +
+      pad(fmtNum(r.totalMedalsEarned), 10, true) +
+      pad(r.totalBought, 6, true) +
+      pad(r.ascensions, 5, true)
+    );
+  }
+  const randRow = rows.find((r) => r.spendPolicy === 'random_spend');
+  const optRow = rows.find((r) => r.spendPolicy === 'optimal_build');
+  if (randRow && optRow && optRow.bestWave > 0) {
+    const ratio = randRow.bestWave / optRow.bestWave;
+    console.log('\n=== META CHALLENGE DIAGNOSTICS ===');
+    if (ratio >= 0.85) {
+      console.log(`  ⚠ "Spend medals on whatever" (random_spend W${randRow.bestWave}) reaches ${Math.round(ratio * 100)}% of optimal_build (W${optRow.bestWave}) — Armory choices lack meaningful tradeoffs/difficulty walls!`);
+    } else {
+      console.log(`  ✓ Strategic Armory spending (W${optRow.bestWave}) clearly outperforms blind spending (W${randRow.bestWave}, ${Math.round(ratio * 100)}%).`);
+    }
+  }
+}
+
+// ============================================================================
 // Main Entry Point
 // ============================================================================
 const opts = parseArgs(process.argv.slice(2));
 const output = { opts, policies: {}, weapons: {}, deep: null, warnings: [] };
+
+if (opts.mode === 'freeze') {
+  console.log('\n=== FREEZE-UPGRADE SCALING BENCHMARK (Stops ALL upgrades after Wave K, K = 5..50) ===');
+  console.log(
+    pad('FreezeAt', 10) +
+    pad('DiedWave', 10, true) +
+    pad('Coasted', 9, true) +
+    pad('EndDPS', 11, true) +
+    pad('DeathHP', 11, true) +
+    pad('Weapon', 12, true) +
+    pad('Rarity', 12, true) +
+    pad('MK', 5, true) +
+    '  Status'
+  );
+  console.log('-'.repeat(88));
+  const freezeLevels = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50];
+  for (const k of freezeLevels) {
+    const res = simulateDeepMacro({ policy: 'balanced', seed: opts.seed, maxWave: 120, freezeAtWave: k });
+    const diedW = res.diedOnWave || res.waveReached;
+    const coasted = diedW - k;
+    const lastSnap = res.snapshots[res.snapshots.length - 1] || {};
+    const status = diedW < k ? `Died before W${k}` : coasted <= 5 ? '✓ TIGHT' : coasted <= 10 ? '~ MODERATE' : '⚠ TOO EASY';
+    console.log(
+      pad(`Stop W${k}`, 10) +
+      pad(res.diedOnWave ? `W${res.diedOnWave}` : `W${res.waveReached}+`, 10, true) +
+      pad(coasted >= 0 ? `+${coasted}w` : `${coasted}w`, 9, true) +
+      pad(fmtNum(lastSnap.dps || 0), 11, true) +
+      pad(fmtNum(lastSnap.waveHp || 0), 11, true) +
+      pad(lastSnap.weapon || '-', 12, true) +
+      pad(lastSnap.rar || '-', 12, true) +
+      pad(lastSnap.mk || 0, 5, true) +
+      `  ${status}`
+    );
+  }
+  process.exit(0);
+}
+
+if (opts.mode === 'meta') {
+  const runs = opts.runs > 3 ? opts.runs : 6;
+  const maxW = opts.maxWave > 15 ? opts.maxWave : 25;
+  const rows = [];
+  for (const sp of ['no_armory', 'random_spend', 'cheapest_spend', 'econ_first', 'optimal_build']) {
+    rows.push(simulateMetaProgression({ spendPolicy: sp, runs, maxWave: maxW, seed: opts.seed }));
+  }
+  if (opts.json) console.log(JSON.stringify(rows, null, 2));
+  else printMetaReport(rows, runs);
+  process.exit(0);
+}
 
 if (opts.mode === 'deep') {
   const res = simulateDeepMacro({

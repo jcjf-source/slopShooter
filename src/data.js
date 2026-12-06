@@ -296,39 +296,44 @@ export const TIERS = [
   { w: 10000000, name: 'Singularity', scale: 3.5, color: [0.98, 0.96, 1.0] },
 ];
 
-// 8 Enemy Types (rebalanced for massive, relentless phalanx hordes)
+// 8 Enemy Types (1,800-enemy slow-marching hordes: mowable on Wave 1 without needing a lucky Nuke, ramping hard by Wave 5)
 export const ENEMY_TYPES = {
   zombie: {
-    name: 'Shambler', hp: 34, speed: 90, dmg: 16, radius: 13, score: 10, coins: 0.45,
+    name: 'Shambler', hp: 20, speed: 45, dmg: 16, radius: 13, score: 10, coins: 0.13,
     mesh: 'knight', color: [0.68, 0.12, 0.14], scale: [19, 27, 19], minWave: 1,
   },
   runner: {
-    name: 'Stalker', hp: 24, speed: 142, dmg: 15, radius: 11, score: 15, coins: 0.6,
+    name: 'Stalker', hp: 16, speed: 71, dmg: 15, radius: 11, score: 15, coins: 0.17,
     mesh: 'knight', color: [0.82, 0.18, 0.24], scale: [17, 23, 17], minWave: 2, zigzag: true, evasive: true,
   },
   tank: {
-    name: 'Juggernaut', hp: 220, speed: 60, dmg: 30, radius: 22, score: 50, coins: 1.8,
+    name: 'Juggernaut', hp: 150, speed: 30, dmg: 30, radius: 22, score: 50, coins: 0.50,
     mesh: 'boss_knight', color: [0.74, 0.11, 0.12], scale: [30, 44, 30], minWave: 3, kbResist: 0.8, armor: 'heavy',
   },
   shooter: {
-    name: 'Plasma Drone', hp: 50, speed: 74, dmg: 18, radius: 14, score: 30, coins: 1.2,
-    mesh: 'knight', color: [0.46, 0.20, 0.58], scale: [20, 28, 20], minWave: 4, ranged: 330, shielded: true,
+    name: 'Plasma Drone', hp: 42, speed: 37, dmg: 18, radius: 14, score: 30, coins: 0.30,
+    mesh: 'enemy_drone', color: [0.46, 0.24, 0.72], scale: [24, 28, 24], minWave: 4, ranged: 330, shielded: true,
   },
   splitter: {
-    name: 'Mitosis Pod', hp: 96, speed: 72, dmg: 18, radius: 18, score: 38, coins: 1.5,
-    mesh: 'knight', color: [0.54, 0.18, 0.64], scale: [23, 32, 23], minWave: 5, splits: 3,
+    name: 'Mitosis Pod', hp: 80, speed: 36, dmg: 18, radius: 18, score: 38, coins: 0.38,
+    mesh: 'enemy_pod', color: [0.62, 0.20, 0.74], scale: [25, 32, 25], minWave: 5, splits: 3,
   },
   brute: {
-    name: 'Cyber-Brute', hp: 540, speed: 68, dmg: 38, radius: 26, score: 120, coins: 4.5,
+    name: 'Cyber-Brute', hp: 440, speed: 34, dmg: 38, radius: 26, score: 120, coins: 1.10,
     mesh: 'boss_knight', color: [0.78, 0.10, 0.14], scale: [38, 56, 38], minWave: 6, elite: true, armor: 'heavy',
   },
   sniper: {
-    name: 'Laser Walker', hp: 68, speed: 62, dmg: 28, radius: 14, score: 50, coins: 2.0,
-    mesh: 'knight', color: [0.36, 0.18, 0.52], scale: [21, 31, 21], minWave: 8, sniperRange: 440, shielded: true,
+    name: 'Laser Walker', hp: 58, speed: 31, dmg: 28, radius: 14, score: 50, coins: 0.48,
+    mesh: 'enemy_drone', color: [0.28, 0.22, 0.72], scale: [25, 31, 25], minWave: 8, sniperRange: 440, shielded: true,
   },
   summoner: {
-    name: 'Necro Core', hp: 380, speed: 52, dmg: 24, radius: 22, score: 95, coins: 3.8,
-    mesh: 'boss_knight', color: [0.48, 0.16, 0.62], scale: [32, 46, 32], minWave: 12, summoner: true, elite: true, shielded: true,
+    name: 'Necro Core', hp: 320, speed: 26, dmg: 24, radius: 22, score: 95, coins: 0.90,
+    mesh: 'enemy_summoner', color: [0.54, 0.18, 0.72], scale: [34, 48, 34], minWave: 12, summoner: true, elite: true, shielded: true,
+  },
+  colossus: {
+    name: 'Siege Colossus', hp: 20000, speed: 5.5, dmg: 80, radius: 60, score: 1200, coins: 14.0,
+    mesh: 'enemy_colossus', color: [0.88, 0.24, 0.08], scale: [165, 255, 165], minWave: 2,
+    elite: true, colossus: true, armor: 'heavy', kbResist: 0.98,
   },
 };
 
@@ -355,7 +360,6 @@ export const POWERUPS = [
   { id: 'rapid', name: 'OVERCLOCK', color: '#ffd23f', rgb: [1.0, 0.82, 0.25], dur: 8 },
   { id: 'shield', name: 'AEGIS SHIELD', color: '#3ff6ff', rgb: [0.25, 0.96, 1.0], dur: 6 },
   { id: 'freeze', name: 'CRYO LOCK', color: '#60b5ff', rgb: [0.38, 0.71, 1.0], dur: 6 },
-  { id: 'nuke', name: 'ORBITAL NUKE', color: '#ff4268', rgb: [1.0, 0.26, 0.41], dur: 0 },
   { id: 'overdrive', name: 'SURGE CELL', color: '#d066ff', rgb: [0.82, 0.4, 1.0], dur: 0 },
 ];
 
@@ -492,27 +496,27 @@ export const UPGRADE_CATS = [
   { id: 'econ', name: 'Economy' },
 ];
 
-// 18 Permanent Armory Upgrades (Medals) — deep caps for infinite scaling
+// 18 Permanent Armory Upgrades (Medals) — deliberate build choices with meaningful cost curves
 export const UPGRADES = [
-  { id: 'reserves', cat: 'squad', icon: '🪖', name: 'Reserves', max: 50, cost: (L) => 12 + L * 10 + Math.floor(L * L * 1.4), desc: (L) => `+${L * 2} starting soldiers`, apply: (g, L) => { g.squad.add(L * 2); } },
+  { id: 'reserves', cat: 'squad', icon: '🪖', name: 'Reserves', max: 50, cost: (L) => 25 + L * 22 + Math.floor(L * L * 4.5), desc: (L) => `+${L * 3} starting soldiers`, apply: (g, L) => { g.squad.add(L * 3); } },
   // Permanent damage is additive per level and capped, so Super/Hyper-Crit and big multipliers are earned in-run
-  { id: 'damage', cat: 'fire', icon: '🎯', name: 'Hollow Points', max: 25, cost: (L) => Math.floor(15 * Math.pow(1.16, L)), desc: (L) => `+${Math.min(25, L) * 8}% weapon damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(25, L) * 0.08; } },
-  { id: 'rof', cat: 'fire', icon: '⚡', name: 'Drill Sergeant', max: 25, cost: (L) => Math.floor(18 * Math.pow(1.18, L)), desc: (L) => `+${Math.min(25, L) * 6}% fire rate`, apply: (g, L) => { g.stats.fireRate *= 1 + Math.min(25, L) * 0.06; } },
-  { id: 'crit', cat: 'fire', icon: '✴️', name: 'Marksmanship', max: 16, cost: (L) => 20 + L * 18 + L * L * 2, desc: (L) => `+${Math.min(16, L) * 3}% crit chance`, apply: (g, L) => { g.stats.crit += Math.min(16, L) * 0.03; } },
-  { id: 'crit_mult', cat: 'fire', icon: '💥', name: 'Lethality Core', max: 20, cost: (L) => 24 + L * 20 + L * L * 2, desc: (L) => `+${Math.min(20, L) * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += Math.min(20, L) * 0.25; } },
-  { id: 'multi', cat: 'fire', icon: '🔱', name: 'Twin Link', max: 3, cost: (L) => Math.floor(120 * Math.pow(2.8, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + Math.min(3, L)); } },
-  { id: 'mk_start', cat: 'fire', icon: '🛠️', name: 'Armory Forge', max: 20, cost: (L) => Math.floor(40 * Math.pow(1.25, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
-  { id: 'armor', cat: 'squad', icon: '🛡️', name: 'Reactive Kevlar', max: 15, cost: (L) => 16 + L * 16 + L * L * 2, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
-  { id: 'medic', cat: 'squad', icon: '➕', name: 'Field Medic', max: 30, cost: (L) => 14 + L * 14 + L * L * 2, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
-  { id: 'drones', cat: 'squad', icon: '🛸', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(65 * Math.pow(1.85, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
-  { id: 'dash', cat: 'tactics', icon: '💨', name: 'Phase Thrusters', max: 15, cost: (L) => 22 + L * 22 + L * L * 3, desc: (L) => `-${Math.min(60, L * 4)}% Dash cooldown`, apply: (g, L) => { g.stats.dashCd *= Math.max(0.4, 1 - L * 0.04); } },
-  { id: 'overdrive', cat: 'tactics', icon: '🔋', name: 'Surge Capacitor', max: 20, cost: (L) => 25 + L * 25 + L * L * 3, desc: (L) => `+${L * 15}% Overdrive charge & power`, apply: (g, L) => { g.stats.odCharge *= 1 + L * 0.15; g.perks.odMult += L * 0.15; } },
-  { id: 'coin_gain', cat: 'econ', icon: '🪙', name: 'Salvage Rig', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% coins earned`, apply: (g, L) => { g.stats.coinMult *= 1 + L * 0.2; } },
-  { id: 'xp_gain', cat: 'econ', icon: '📡', name: 'Combat Telemetry', max: 50, cost: (L) => Math.floor(20 * Math.pow(1.18, L)), desc: (L) => `+${L * 20}% XP earned`, apply: (g, L) => { g.stats.xpMult *= 1 + L * 0.2; } },
-  { id: 'bounty', cat: 'econ', icon: '🏅', name: 'Bounty Hunter', max: 50, cost: (L) => Math.floor(30 * Math.pow(1.2, L)), desc: (L) => `+${L * 15}% Medals earned`, apply: () => {} },
-  { id: 'gate_amp', cat: 'tactics', icon: '🚪', name: 'Gate Amplifier', max: 40, cost: (L) => Math.floor(25 * Math.pow(1.22, L)), desc: (L) => `+${L * 12}% Gate bonus & charge speed`, apply: (g, L) => { g.stats.gatePower *= 1 + L * 0.12; g.stats.gateCharge *= 1 + L * 0.12; } },
-  { id: 'fieldkit', cat: 'fire', icon: '🎁', name: 'Field Kit', max: 6, cost: (L) => Math.floor(80 * Math.pow(2.5, L)), desc: (L) => `Start with ${RARITIES[Math.min(RARITIES.length - 1, L)].name} weapon`, apply: (g, L) => { g.weaponRar = Math.max(g.weaponRar, Math.min(RARITIES.length - 1, L)); } },
-  { id: 'boss_bane', cat: 'tactics', icon: '🏰', name: 'Siege Protocol', max: 50, cost: (L) => Math.floor(25 * Math.pow(1.19, L)), desc: (L) => `+${L * 15}% damage vs Bosses & Elites`, apply: (g, L) => { g.stats.bossDmg += L * 0.15; } },
+  { id: 'damage', cat: 'fire', icon: '🎯', name: 'Hollow Points', max: 25, cost: (L) => Math.floor(32 * Math.pow(1.32, L)), desc: (L) => `+${Math.min(25, L) * 8}% weapon damage`, apply: (g, L) => { g.stats.damage *= 1 + Math.min(25, L) * 0.08; } },
+  { id: 'rof', cat: 'fire', icon: '⚡', name: 'Drill Sergeant', max: 25, cost: (L) => Math.floor(35 * Math.pow(1.32, L)), desc: (L) => `+${Math.min(25, L) * 6}% fire rate (⚠ nerfs Rifle/Gatling!)`, apply: (g, L) => { g.stats.fireRate *= 1 + Math.min(25, L) * 0.06; } },
+  { id: 'crit', cat: 'fire', icon: '✴️', name: 'Marksmanship', max: 16, cost: (L) => 38 + L * 34 + L * L * 5, desc: (L) => `+${Math.min(16, L) * 3}% crit chance`, apply: (g, L) => { g.stats.crit += Math.min(16, L) * 0.03; } },
+  { id: 'crit_mult', cat: 'fire', icon: '💥', name: 'Lethality Core', max: 20, cost: (L) => 42 + L * 38 + L * L * 6, desc: (L) => `+${Math.min(20, L) * 25}% crit multiplier`, apply: (g, L) => { g.stats.critMult += Math.min(20, L) * 0.25; } },
+  { id: 'multi', cat: 'fire', icon: '🔱', name: 'Twin Link', max: 3, cost: (L) => Math.floor(220 * Math.pow(3.2, L)), desc: (L) => `+${L} starting barrel stream(s)`, apply: (g, L) => { g.stats.multi = Math.min(MAX_MULTI, g.stats.multi + Math.min(3, L)); } },
+  { id: 'mk_start', cat: 'fire', icon: '🛠️', name: 'Armory Forge', max: 20, cost: (L) => Math.floor(65 * Math.pow(1.38, L)), desc: (L) => `Start runs at Weapon MK ${toRoman(1 + Math.min(20, L))}`, apply: (g, L) => { g.weaponMk += Math.min(20, L); } },
+  { id: 'armor', cat: 'squad', icon: '🛡️', name: 'Reactive Kevlar', max: 15, cost: (L) => 32 + L * 30 + L * L * 5, desc: (L) => `+${L} starting armor`, apply: (g, L) => { g.stats.armor += Math.min(15, L); } },
+  { id: 'medic', cat: 'squad', icon: '➕', name: 'Field Medic', max: 30, cost: (L) => 28 + L * 26 + L * L * 4, desc: (L) => `+${L * 40}% squad regeneration`, apply: (g, L) => { g.stats.regen *= 1 + L * 0.4; } },
+  { id: 'drones', cat: 'squad', icon: '🛸', name: 'Drone Hangar', max: 10, cost: (L) => Math.floor(110 * Math.pow(2.0, L)), desc: (L) => `Start with ${L} orbital laser drone(s)`, apply: (g, L) => { if (L > 0) g.addDrones(L); } },
+  { id: 'dash', cat: 'tactics', icon: '💨', name: 'Phase Thrusters', max: 15, cost: (L) => 36 + L * 34 + L * L * 5, desc: (L) => `-${Math.min(60, L * 4)}% Dash cooldown`, apply: (g, L) => { g.stats.dashCd *= Math.max(0.4, 1 - L * 0.04); } },
+  { id: 'overdrive', cat: 'tactics', icon: '🔋', name: 'Surge Capacitor', max: 20, cost: (L) => 40 + L * 38 + L * L * 6, desc: (L) => `+${L * 15}% Overdrive charge & power`, apply: (g, L) => { g.stats.odCharge *= 1 + L * 0.15; g.perks.odMult += L * 0.15; } },
+  { id: 'coin_gain', cat: 'econ', icon: '🪙', name: 'Salvage Rig', max: 50, cost: (L) => Math.floor(38 * Math.pow(1.30, L)), desc: (L) => `+${L * 20}% coins earned`, apply: (g, L) => { g.stats.coinMult *= 1 + L * 0.2; } },
+  { id: 'xp_gain', cat: 'econ', icon: '📡', name: 'Combat Telemetry', max: 50, cost: (L) => Math.floor(38 * Math.pow(1.30, L)), desc: (L) => `+${L * 20}% XP earned`, apply: (g, L) => { g.stats.xpMult *= 1 + L * 0.2; } },
+  { id: 'bounty', cat: 'econ', icon: '🏅', name: 'Bounty Hunter', max: 50, cost: (L) => Math.floor(55 * Math.pow(1.34, L)), desc: (L) => `+${L * 15}% Medals earned`, apply: () => {} },
+  { id: 'gate_amp', cat: 'tactics', icon: '🚪', name: 'Gate Amplifier', max: 40, cost: (L) => Math.floor(45 * Math.pow(1.32, L)), desc: (L) => `+${L * 12}% Gate bonus & charge speed`, apply: (g, L) => { g.stats.gatePower *= 1 + L * 0.12; g.stats.gateCharge *= 1 + L * 0.12; } },
+  { id: 'fieldkit', cat: 'fire', icon: '🎁', name: 'Field Kit', max: 6, cost: (L) => Math.floor(140 * Math.pow(2.8, L)), desc: (L) => `Start with ${RARITIES[Math.min(RARITIES.length - 1, L)].name} weapon`, apply: (g, L) => { g.weaponRar = Math.max(g.weaponRar, Math.min(RARITIES.length - 1, L)); } },
+  { id: 'boss_bane', cat: 'tactics', icon: '🏰', name: 'Siege Protocol', max: 50, cost: (L) => Math.floor(42 * Math.pow(1.30, L)), desc: (L) => `+${L * 15}% damage vs Bosses & Elites`, apply: (g, L) => { g.stats.bossDmg += L * 0.15; } },
 ];
 
 // 8 Prestige Ascension Nodes (purchased with Ascension Cores)
