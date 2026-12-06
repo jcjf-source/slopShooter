@@ -65,6 +65,7 @@ export class Game {
       cores: 0,
       ascensions: 0,
       bestWave: 1,
+      ascWave: 1, // best level reached since the last Ascension
       bestScore: 0,
       unlockedSectors: [1],
       kills: 0,
@@ -81,10 +82,30 @@ export class Game {
       if (!Array.isArray(merged.unlockedSectors) || merged.unlockedSectors.length === 0) {
         merged.unlockedSectors = [1];
       }
+      // Older saves: allow one ascension based on their best level so far
+      if (typeof merged.ascWave !== 'number') merged.ascWave = merged.bestWave || 1;
+      Game.refundOverCap(merged);
       return merged;
     } catch {
       return def;
     }
+  }
+
+  // Levels above a (lowered) cap are refunded at their purchase cost and trimmed back to the cap
+  static refundOverCap(save) {
+    const trim = (list, levels, currency) => {
+      if (!levels) return;
+      for (const item of list) {
+        const L = levels[item.id] || 0;
+        if (L <= item.max) continue;
+        let refund = 0;
+        for (let i = item.max; i < L; i++) refund += item.cost(i);
+        if (Number.isFinite(refund)) save[currency] = (save[currency] || 0) + refund;
+        levels[item.id] = item.max;
+      }
+    };
+    trim(UPGRADES, save.up, 'medals');
+    trim(ASCENSION_NODES, save.asc, 'cores');
   }
 
   writeSave() {
@@ -278,8 +299,9 @@ export class Game {
     const biome = getBiome(n);
     this.renderer.setBiome(biome);
 
-    if (n > this.save.bestWave) {
-      this.save.bestWave = n;
+    if (n > this.save.bestWave || n > (this.save.ascWave || 0)) {
+      this.save.bestWave = Math.max(this.save.bestWave, n);
+      this.save.ascWave = Math.max(this.save.ascWave || 0, n);
       this.writeSave();
     }
     // Unlock Sector Warp every 10 levels
@@ -923,7 +945,7 @@ export class Game {
     }
 
     // Immediate medal payout on boss kill
-    const medalBonus = Math.round((4 + b.num * 2) * (1 + (this.save.up.bounty || 0) * 0.15));
+    const medalBonus = Math.round((4 + b.num * 2) * (1 + (this.save.up.bounty || 0) * 0.15) * Math.pow(1.5, this.save.asc.asc_medals || 0));
     this.save.medals += medalBonus;
     this.writeSave();
 
@@ -1655,14 +1677,15 @@ export class Game {
     return Math.max(2, Math.round(base * bounty * ascMult));
   }
 
+  // Ascension needs Level 50 reached again since the last Ascension, so it can't be repeated for free Cores
   canAscend() {
-    return this.save.bestWave >= 50;
+    return (this.save.ascWave || 0) >= 50;
   }
 
   ascensionCoresGain() {
     if (!this.canAscend()) return 0;
     const mult = 1 + (this.save.asc.asc_cores || 0) * 0.25;
-    return Math.max(1, Math.round(Math.pow(this.save.bestWave / 35, 1.35) * mult));
+    return Math.max(1, Math.round(Math.pow(this.save.ascWave / 35, 1.35) * mult));
   }
 
   ascendNow() {
@@ -1672,6 +1695,7 @@ export class Game {
     this.save.ascensions++;
     this.save.medals = 0;
     this.save.up = {};
+    this.save.ascWave = 1;
     this.writeSave();
     this._checkAchievements();
     return gain;

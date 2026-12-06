@@ -194,6 +194,38 @@ async function runTests() {
     console.log('✓ Test 4 (Boss Wave): 4 right-side gates + Left-lane Boss fight verified');
   }
 
+  // Test 5: Ascension can't be repeated for free Cores, and capped upgrades stay bounded
+  {
+    const { renderer, overlay, audio, ui } = createMocks();
+    const game = new Game(renderer, overlay, audio, ui);
+    game.save.bestWave = 60;
+    game.save.ascWave = 60;
+    game.save.medals = 500;
+    game.save.up = { damage: 5 };
+    assert(game.canAscend(), 'Expected ascension available at Lv 60');
+    const first = game.ascendNow();
+    assert(first > 0, 'Expected first ascension to grant Cores');
+    const cores = game.save.cores;
+    assert(!game.canAscend(), 'Expected ascension locked right after ascending');
+    assert(game.ascendNow() === 0 && game.save.cores === cores, 'Repeat ascend must not grant more Cores');
+    game.startWave(50);
+    assert(game.canAscend(), 'Expected ascension available again after reaching Lv 50');
+
+    // Old over-cap levels are trimmed and refunded
+    const save = { medals: 0, cores: 0, up: { damage: 40 }, asc: { asc_dmg: 20 } };
+    Game.refundOverCap(save);
+    assert(save.up.damage === 25 && save.medals > 0, 'Expected Hollow Points trimmed to 25 with a medal refund');
+    assert(save.asc.asc_dmg === 10 && save.cores > 0, 'Expected Quantum Arsenal trimmed to 10 with a Core refund');
+
+    // Maxed permanent damage stays modest (was x2^50 from Quantum Arsenal alone)
+    game.save.up = { damage: 25, rof: 25, crit: 16, crit_mult: 20, mk_start: 20 };
+    game.save.asc = { asc_dmg: 10, asc_mk: 10 };
+    game.startRun(1);
+    assert(game.stats.damage <= 3 * 3.5 * 10, `Expected capped permanent damage, got x${game.stats.damage}`);
+    assert(game.stats.crit <= 0.6, `Expected permanent crit near 50%, got ${game.stats.crit}`);
+    console.log(`✓ Test 5 (Armory): one ascension per Lv 50, over-cap refunds, maxed damage x${game.stats.damage.toFixed(2)}`);
+  }
+
   console.log('=== ALL SIMULATION TESTS PASSED ===');
 }
 

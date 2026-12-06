@@ -211,10 +211,12 @@ class UIController {
       const gain = g.ascensionCoresGain();
       this.el('ascInfo').innerHTML = g.canAscend()
         ? `<b>ASCENSION READY:</b> Reset Medal Upgrades & Medals for <span class="purple">+${fmtNum(gain)} Ascension Cores</span>. Keeps Sectors, Achievements & Ascension Nodes!`
-        : `Reach <b>Level 50</b> in any run to unlock Ascension (Best: Lv ${g.save.bestWave}). Mega-Bosses at Lv 25+ also drop Cores!`;
+        : `Reach <b>Level 50</b> to unlock Ascension${g.save.ascensions > 0 ? ' again' : ''} (best since last Ascension: Lv ${fmtNum(g.save.ascWave || 1)}). Mega-Bosses at Lv 25+ also drop Cores!`;
       const btnAsc = this.el('btnAscend');
       btnAsc.disabled = !g.canAscend();
-      btnAsc.textContent = g.canAscend() ? `ASCEND (+${fmtNum(gain)} ✦)` : 'LOCKED (LV 50)';
+      btnAsc.textContent = !g.canAscend() ? 'LOCKED (LV 50)'
+        : this.ascArmed ? `CONFIRM: RESET MEDALS & UPGRADES?` : `ASCEND (+${fmtNum(gain)} ✦)`;
+      btnAsc.classList.toggle('armed', !!this.ascArmed && g.canAscend());
     }
 
     const grid = this.el('shopGrid');
@@ -606,7 +608,20 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('bulk10').onclick = () => { ui.buyMult = 10; ui.renderShop(); };
   document.getElementById('bulkMax').onclick = () => { ui.buyMult = 'max'; ui.renderShop(); };
 
+  // Ascending wipes medals and upgrades, so it takes a second tap within 3 seconds
   document.getElementById('btnAscend').onclick = () => {
+    if (!game.canAscend()) return;
+    if (!ui.ascArmed) {
+      ui.ascArmed = true;
+      ui._ascArmedAt = performance.now();
+      clearTimeout(ui._ascTimer);
+      ui._ascTimer = setTimeout(() => { ui.ascArmed = false; ui.renderShop(); }, 3000);
+      ui.renderShop();
+      return;
+    }
+    if (performance.now() - ui._ascArmedAt < 400) return; // ignore an accidental double-tap
+    ui.ascArmed = false;
+    clearTimeout(ui._ascTimer);
     const gained = game.ascendNow();
     if (gained > 0) {
       ui.toast('ASCENDED!', `+${gained} Ascension Cores`, 'Eternal power unlocked');
@@ -627,6 +642,8 @@ window.addEventListener('DOMContentLoaded', () => {
     try {
       const parsed = JSON.parse(decodeURIComponent(escape(atob(raw.trim()))));
       game.save = { ...game.loadSave(), ...parsed };
+      if (typeof parsed.ascWave !== 'number') game.save.ascWave = game.save.bestWave || 1;
+      Game.refundOverCap(game.save);
       game.writeSave();
       ui.renderShop();
       ui.toast('SAVE IMPORTED', 'Progress restored', '');
