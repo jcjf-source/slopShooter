@@ -299,7 +299,7 @@ export class Enemy {
 
     if (this.burn > 0) {
       this.burn = Math.max(0, this.burn - dt);
-      this.hp -= this.burnDmg * dt;
+      this.hp -= this.burnDmg * dt * (this.y < -820 ? 0.08 : 1); // Portal Rift Shield
       if (Math.random() < 0.25) {
         game.spawnSpark(this.x, this.y, this.scaleY * 0.6, [1.0, 0.45, 0.1], 1.2);
       }

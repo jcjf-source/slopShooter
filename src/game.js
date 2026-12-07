@@ -888,11 +888,10 @@ export class Game {
   _damageEnemy(e, rawDmg, critLv = 0, noRecurse = false) {
     if (e.hp <= 0) return;
 
-    // Siege Colossus Portal Rift Shield (92% DR while emerging) & Armor-Break vulnerability (+25% dmg taken per broken stage!)
-    if (e.def.colossus) {
-      if (e.y < -820) rawDmg *= 0.08;
-      else if ((e.breakStage || 0) > 0) rawDmg *= 1 + e.breakStage * 0.25;
-    }
+    // Portal Rift Shield: every enemy takes 92% less damage while emerging from the portal
+    if (e.y < -820) rawDmg *= 0.08;
+    // Siege Colossus Armor-Break vulnerability (+25% dmg taken per broken stage!)
+    else if (e.def.colossus && (e.breakStage || 0) > 0) rawDmg *= 1 + e.breakStage * 0.25;
 
     e.hp -= rawDmg;
     e.flash = 0.09;
