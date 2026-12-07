@@ -370,7 +370,7 @@ export class Enemy {
         game.addFloatText(this.x, this.y, 265, '⚠ COLOSSUS SALVO!', '#ff7b2e', 18);
       } else {
         // Glacial, monumental march down the track
-        const stepSpd = this.y < -600 ? Math.max(this.speed, 22) : this.speed;
+        const stepSpd = this.y < -600 ? Math.max(this.speed, 26) : this.speed;
         this.x += nx * stepSpd * freezeMult * dt;
         this.y += ny * stepSpd * freezeMult * dt;
       }

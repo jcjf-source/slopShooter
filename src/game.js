@@ -1322,15 +1322,16 @@ export class Game {
       if (i >= this.enemies.length) i = this.enemies.length - 1;
       const e = this.enemies[i];
       if (!e) continue;
-      // Soft separation
-      this._queryGrid(e.x, e.y, (other) => {
+      // Soft separation (heavy enemies resist being shoved by the crowd)
+      const sepMult = 1 - (e.def.kbResist || 0);
+      if (sepMult > 0) this._queryGrid(e.x, e.y, (other) => {
         if (other === e) return;
         const dx = e.x - other.x, dy = e.y - other.y;
         const minR = (e.radius + other.radius) * 0.75;
         const d2 = dx * dx + dy * dy;
         if (d2 > 0.01 && d2 < minR * minR) {
           const d = Math.sqrt(d2);
-          const push = (minR - d) * 0.25;
+          const push = (minR - d) * 0.25 * sepMult;
           e.x += (dx / d) * push;
           e.y += (dy / d) * push;
         }
@@ -1353,8 +1354,9 @@ export class Game {
         const d2 = dx * dx + dy * dy;
         if (d2 < v.r * v.r && d2 > 4) {
           const d = Math.sqrt(d2);
-          e.x += (dx / d) * 140 * dt;
-          e.y += (dy / d) * 140 * dt;
+          const pull = 140 * (1 - (e.def.kbResist || 0)) * dt;
+          e.x += (dx / d) * pull;
+          e.y += (dy / d) * pull;
         }
       }
     }
