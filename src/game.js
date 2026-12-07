@@ -709,6 +709,7 @@ export class Game {
 
     const bRail = this.weaponId === 'sniper' && this.weaponRar >= 3;
     const bRicochet = this.perks.ricochet
+      + (this.weaponId === 'shotgun' ? 1 : 0)
       + (this.weaponId === 'rifle' && this.weaponRar >= 3 ? (this.weaponRar >= 4 ? 2 : 1) : 0)
       + (this.weaponId === 'laser' && this.weaponRar >= 4 ? 1 : 0);
     const bCryo = this.weaponId === 'machinegun' && this.weaponRar >= 3;
@@ -1191,6 +1192,20 @@ export class Game {
         for (let i = 0; i < arr.length; i++) {
           if (fn(arr[i]) === false) return;
         }
+      }
+    }
+  }
+
+  // Grid query covering every cell within `r` of (x, y); callers still distance-check
+  _queryGridRadius(x, y, r, fn) {
+    const cx = Math.floor(x / CELL);
+    const cy = Math.floor(y / CELL);
+    const span = Math.ceil(r / CELL);
+    for (let ox = -span; ox <= span; ox++) {
+      for (let oy = -span; oy <= span; oy++) {
+        const arr = this.grid.get((cx + ox + 100) * 1000 + (cy + oy + 100));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) fn(arr[i]);
       }
     }
   }
@@ -1781,12 +1796,13 @@ export class Game {
         } else if (b.ricochet > 0) {
           b.ricochet--;
           let next = null, bestD2 = 220 * 220;
-          for (const oe of this.enemies) {
-            if (b.hitIds && b.hitIds.has(oe)) continue;
-            if (b.lane === 'right' && oe.y <= DIVIDER_Y_MAX) continue;
+          this._queryGridRadius(b.x, b.y, 220, (oe) => {
+            if (oe.hp <= 0) return;
+            if (b.hitIds && b.hitIds.has(oe)) return;
+            if (b.lane === 'right' && oe.y <= DIVIDER_Y_MAX) return;
             const d2 = dist2(b.x, b.y, oe.x, oe.y);
             if (d2 < bestD2) { bestD2 = d2; next = oe; }
-          }
+          });
           if (next) {
             const spd = Math.hypot(b.vx, b.vy) || 800;
             const dx = next.x - b.x, dy = next.y - b.y;
@@ -1794,7 +1810,8 @@ export class Game {
             b.vx = (dx / d) * spd;
             b.vy = (dy / d) * spd;
             b.dmg *= 0.82;
-            if (this.duos.has('arc_conduit')) {
+            // Arc Conduit: multi-pellet Scatter Cannon only arcs on ~1 in 3 bounces (perf + balance)
+            if (this.duos.has('arc_conduit') && (b.weaponId !== 'shotgun' || Math.random() < 0.34)) {
               this._chainLightning(hitTarget, dmg * 0.45, 2);
             }
             if (this.audio.ricochet) this.audio.ricochet();
