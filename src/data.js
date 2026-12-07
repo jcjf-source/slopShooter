@@ -343,7 +343,7 @@ export const ENEMY_TYPES = {
     mesh: 'enemy_summoner', color: [0.54, 0.18, 0.72], scale: [34, 48, 34], minWave: 12, summoner: true, elite: true, shielded: true,
   },
   colossus: {
-    name: 'Siege Colossus', hp: 20000, speed: 5.5, dmg: 80, radius: 60, score: 1200, coins: 14.0,
+    name: 'Siege Colossus', hp: 20000, speed: 10, dmg: 80, radius: 60, score: 1200, coins: 14.0,
     mesh: 'enemy_colossus', color: [0.88, 0.24, 0.08], scale: [165, 255, 165], minWave: 2,
     elite: true, colossus: true, armor: 'heavy', kbResist: 0.98,
   },
