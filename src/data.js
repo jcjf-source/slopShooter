@@ -63,7 +63,7 @@ export const WEAPONS = [
   },
   {
     id: 'shotgun', name: 'Scatter Cannon', color: '#ff7b2e', rgb: [1.0, 0.48, 0.18],
-    rate: 1.2, dmg: 7.8, speed: 820, life: 0.54, spread: 0.16, pellets: 6, pierce: 1, blast: 0,
+    rate: 1.2, dmg: 8.6, speed: 820, life: 0.72, spread: 0.16, pellets: 6, pierce: 1, blast: 0,
     bestStats: ['dmg', 'triple'], nerfStats: ['crit', 'crit_dmg'],
     buildHint: '★ DMG/MULTI · ⚠ -CRIT',
     perkNames: ['+1 Pierce', '+20% Fire Rate', 'Heavy Buckshot (+2)', 'Dragon Breath', 'Supernova Shells'],
@@ -207,14 +207,14 @@ export function getWeaponMatchup(weaponId, target, critLv = 0) {
     if (weaponId === 'rocket') return { mult: 1.30, tag: 'armor_pierce' };
     if (weaponId === 'laser') return { mult: 0.72, tag: 'armor_res' };
     if (weaponId === 'machinegun') return { mult: 0.55, tag: 'armor_res' };
-    if (weaponId === 'shotgun') return { mult: 0.62, tag: 'armor_res' };
+    if (weaponId === 'shotgun') return { mult: 0.78, tag: 'armor_res' };
     if (weaponId === 'rifle') return critLv > 0 ? { mult: 1.05, tag: 'armor_pierce' } : { mult: 0.68, tag: 'armor_res' };
   }
   if (isShielded) {
     if (weaponId === 'laser') return { mult: 1.50, tag: 'shield_melt' };
     if (weaponId === 'rifle') return { mult: 1.25, tag: 'shield_melt' };
     if (weaponId === 'rocket') return { mult: 0.72, tag: 'shield_res' };
-    if (weaponId === 'shotgun') return { mult: 0.75, tag: 'shield_res' };
+    if (weaponId === 'shotgun') return { mult: 0.88, tag: 'shield_res' };
   }
   if (isEvasive) {
     if (weaponId === 'shotgun') return { mult: 1.40, tag: 'swarm_shred' };
