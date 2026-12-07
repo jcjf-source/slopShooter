@@ -1742,7 +1742,9 @@ export class Game {
         const { dmg: rawDmg, critLv } = this._rollCrit(b.dmg * mult);
         const match = getWeaponMatchup(b.weaponId, hitTarget, critLv);
         const shredMult = b.shred && hitTarget.def.armor === 'heavy' ? 1.30 : 1.0;
-        const dmg = rawDmg * match.mult * shredMult;
+        // Scatter Cannon point-blank "meatshot": +30% damage on targets close to the squad
+        const isMeatshot = b.weaponId === 'shotgun' && dist2(this.squad.x, this.squad.y, hitTarget.x, hitTarget.y) < 240 * 240;
+        const dmg = rawDmg * match.mult * shredMult * (isMeatshot ? 1.3 : 1);
         this._damageEnemy(hitTarget, dmg, critLv);
 
         // Tier 4-5 Weapon Perks: Burn (Dragon Breath/Napalm/Gamma), Singularity Bolts, Weapon Chain Arc, Absolute Zero
@@ -1762,7 +1764,6 @@ export class Game {
           this.delayedBlasts.push({ delay: 0.02, x: hitTarget.x, y: hitTarget.y, radius: 74, dmg: dmg * 0.85, rgb: [0.38, 0.85, 1.0], exclude: hitTarget });
         }
 
-        const isMeatshot = b.weaponId === 'shotgun' && dist2(this.squad.x, this.squad.y, hitTarget.x, hitTarget.y) < 210 * 210;
         this.audio.hit(critLv, isMeatshot ? 'meatshot' : match.tag);
 
         // Material-aware hit sparks: gold metallic ricochet vs armor, emerald-cyan vs shields, bright shatter on crit
