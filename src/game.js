@@ -1,5 +1,5 @@
 import { W, VIEW_H, SPAWN_FAR, SPAWN_NEAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, dist2, pick, weightedPick, fmtNum, toRoman, waveScale, mkScale, getBiome } from './utils.js';
-import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, DUO_SYNERGIES, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES, multiShotStreams } from './data.js';
+import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, DUO_SYNERGIES, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES, multiShotStreams, MAX_MULTI } from './data.js';
 import { Squad, Enemy, Boss, GatePair, Barrel, Pickup, MAX_GUNS } from './entities.js';
 
 const SAVE_KEY = 'squadSurgeV2';
@@ -15,6 +15,15 @@ const MAX_ENEMY_BULLETS = 450;
 const MAX_PARTICLES = 1400;
 const MAX_RINGS = 80;
 const MAX_LIVE_ENEMIES = 1800;
+
+// Sector Warp build snapshots (save.warpSnaps[level])
+const WARP_SNAP_VERSION = 1;
+// Kept as base + in-run parts so weapon anti-synergies (which only punish in-run excess) survive a restore
+const BASE_SPLIT_STATS = ['damage', 'fireRate', 'crit', 'critMult'];
+// Stats that perks and upgrades multiply; the rest are stored as additive deltas
+const MULT_STATS = ['regen', 'odCharge', 'coinMult', 'xpMult', 'gatePower', 'gateCharge', 'blastMult', 'blastRadius', 'projSpeed', 'dropMult', 'recruitMult'];
+// Fallback warp damage grows with enemy HP to this power (fitted at 0.57-0.71 for Lv 11-101 in a headless sim)
+const WARP_CATCHUP_EXP = 0.72;
 
 export class Game {
   constructor(renderer, overlay, audio, ui) {
@@ -79,6 +88,7 @@ export class Game {
       ascWave: 1, // best level reached since the last Ascension
       bestScore: 0,
       unlockedSectors: [1],
+      warpSnaps: {},
       kills: 0,
       runs: 0,
       up: {},
@@ -93,6 +103,7 @@ export class Game {
       if (!Array.isArray(merged.unlockedSectors) || merged.unlockedSectors.length === 0) {
         merged.unlockedSectors = [1];
       }
+      if (!merged.warpSnaps || typeof merged.warpSnaps !== 'object') merged.warpSnaps = {};
       // Older saves: allow one ascension based on their best level so far
       if (typeof merged.ascWave !== 'number') merged.ascWave = merged.bestWave || 1;
       Game.refundOverCap(merged);
@@ -255,17 +266,23 @@ export class Game {
       if (lvl > 0) n.apply(this, lvl);
     }
 
-    // Sector Warp starting boost so deploying into Sector 51, 101, 501+ starts appropriately strong
+    // Armory + Ascension only, before any warp boost: warp snapshots store what a run earned on top of this
+    this.runStartWave = this.wave;
+    this.warpSource = null;
+    this._runBase = this._captureBase();
+
+    // Sector Warp: restore the build saved when this warp point was reached, else a curve-calibrated boost
+    let runSplit = null;
     if (this.wave > 1) {
       this.audio.warp();
-      const warpLvl = this.save.asc.asc_warp || 0;
-      const warpMult = 1 + warpLvl * 0.35;
-      const extraMk = Math.floor((this.wave - 1) * 0.48 * warpMult);
-      const extraSoldiers = Math.round((this.wave * 1.6 + Math.pow(this.wave, 0.85) * 2.5) * warpMult);
-      this.weaponMk += extraMk;
-      this.squad.add(extraSoldiers);
-      this.stats.damage *= Math.pow(1.012, Math.min(this.wave, 500)) * warpMult;
-      this.weaponRar = Math.max(this.weaponRar, Math.min(RARITIES.length - 1, Math.floor(this.wave / 25)));
+      const snap = this.save.warpSnaps && this.save.warpSnaps[this.wave];
+      if (snap && snap.v === WARP_SNAP_VERSION) {
+        runSplit = this._applyWarpSnap(snap);
+        this.warpSource = 'snapshot';
+      } else {
+        this._applyWarpFallback();
+        this.warpSource = 'fallback';
+      }
     }
 
     // In-run damage/fire-rate/crit bonuses add onto these; anti-synergy penalties only punish in-run excess!
@@ -273,6 +290,14 @@ export class Game {
     this.stats.baseFireRate = this.stats.fireRate;
     this.stats.baseCrit = this.stats.crit;
     this.stats.baseCritMult = this.stats.critMult;
+
+    // A restored build's in-run bonuses go back on as in-run bonuses, so weapon anti-synergies match the original run
+    if (runSplit) {
+      this.stats.damage += this.stats.baseDamage * runSplit.damage;
+      this.stats.fireRate += this.stats.baseFireRate * runSplit.fireRate;
+      this.stats.crit += runSplit.crit;
+      this.stats.critMult += runSplit.critMult;
+    }
 
     this.diff = waveScale(this.wave);
     this.renderer.setBiome(getBiome(this.wave));
@@ -285,8 +310,141 @@ export class Game {
     this._resetRuntime();
     this.state = 'playing';
     this.ui.syncOverlays();
-    this.showBanner(`LEVEL ${this.wave}`, getBiome(this.wave).name, getBiome(this.wave).accent);
+    const sub = this.warpSource === 'snapshot' ? 'SAVED BUILD RESTORED' : getBiome(this.wave).name;
+    this.showBanner(`LEVEL ${this.wave}`, sub, getBiome(this.wave).accent);
     this.startWave(this.wave);
+    // Restored or granted level-ups are drafted straight away
+    if (this.pendingDrafts > 0) this.openDraft();
+  }
+
+  // ---- Sector Warp snapshots ----
+
+  // Damage estimate with transient buffs (Overdrive, Rapid Fire) ignored, for comparing builds
+  _buildDps() {
+    const od = this.overdrive, rapid = this.powers.rapid;
+    this.overdrive = 0;
+    this.powers.rapid = 0;
+    const dps = this.estimateDps();
+    this.overdrive = od;
+    this.powers.rapid = rapid;
+    return dps;
+  }
+
+  _captureBase() {
+    const s = this.stats;
+    // estimateDps reads the base* fields, which are only set later in _resetRuntime
+    s.baseDamage = s.damage; s.baseFireRate = s.fireRate; s.baseCrit = s.crit; s.baseCritMult = s.critMult;
+    return {
+      stats: { ...s },
+      perks: { ...this.perks },
+      mk: this.weaponMk,
+      count: this.squad.count,
+      drones: this.drones.length,
+      dps: this._buildDps(),
+    };
+  }
+
+  // Record what this run has earned beyond Armory/Ascension; keep the strongest build per warp point
+  _recordWarpSnap(n) {
+    const base = this._runBase;
+    if (!base || !(base.dps > 0)) return;
+    const power = this._buildDps() / base.dps;
+    if (!Number.isFinite(power)) return;
+    const snaps = this.save.warpSnaps || (this.save.warpSnaps = {});
+    const old = snaps[n];
+    if (old && old.v === WARP_SNAP_VERSION && old.power >= power) return;
+
+    const s = this.stats, b = base.stats;
+    const stats = {};
+    for (const k of Object.keys(s)) {
+      if (BASE_SPLIT_STATS.includes(k) || k.startsWith('base') || typeof s[k] !== 'number') continue;
+      stats[k] = MULT_STATS.includes(k) ? s[k] / (b[k] || 1) : s[k] - (b[k] || 0);
+    }
+    const perks = {};
+    for (const k of Object.keys(this.perks)) perks[k] = this.perks[k] - (base.perks[k] || 0);
+
+    snaps[n] = {
+      v: WARP_SNAP_VERSION,
+      power,
+      weaponId: this.weaponId,
+      rar: this.weaponRar,
+      mk: this.weaponMk - base.mk,
+      count: Math.max(0, this.squad.count - base.count),
+      drones: Math.max(0, this.drones.length - base.drones),
+      level: this.level,
+      pendingDrafts: this.pendingDrafts,
+      perkLevels: { ...this.perkLevels },
+      duos: [...this.duos],
+      // damage/fire rate: base part as a ratio, in-run part as a share of base (how gates and perks add them)
+      split: {
+        damageBase: s.baseDamage / (b.damage || 1),
+        damage: (s.damage - s.baseDamage) / (s.baseDamage || 1),
+        fireRateBase: s.baseFireRate / (b.fireRate || 1),
+        fireRate: (s.fireRate - s.baseFireRate) / (s.baseFireRate || 1),
+        critBase: s.baseCrit - b.crit,
+        crit: s.crit - s.baseCrit,
+        critMultBase: s.baseCritMult - b.critMult,
+        critMult: s.critMult - s.baseCritMult,
+      },
+      stats,
+      perks,
+    };
+    this.writeSave();
+  }
+
+  // Applies a snapshot on top of today's Armory/Ascension. Returns the in-run stat split, applied once base* is set.
+  _applyWarpSnap(snap) {
+    const warpMult = 1 + (this.save.asc.asc_warp || 0) * 0.35;
+    if (WEAPON_MAP[snap.weaponId]) this.weaponId = snap.weaponId;
+    this.weaponRar = Math.max(this.weaponRar, Math.min(RARITIES.length - 1, snap.rar | 0));
+    this.weaponMk += Math.round((snap.mk || 0) * warpMult);
+    if (snap.count > 0) this.squad.add(Math.round(snap.count * warpMult));
+    if (snap.drones > 0) this.addDrones(snap.drones);
+
+    const s = this.stats;
+    for (const [k, v] of Object.entries(snap.stats || {})) {
+      if (typeof s[k] !== 'number' || !Number.isFinite(v)) continue;
+      s[k] = MULT_STATS.includes(k) ? s[k] * v : s[k] + v;
+    }
+    s.moveSpeed = Math.min(2.8, s.moveSpeed);
+    s.armor = Math.min(30, s.armor);
+    s.multi = Math.min(MAX_MULTI, s.multi);
+    for (const [k, v] of Object.entries(snap.perks || {})) {
+      if (typeof this.perks[k] === 'number' && Number.isFinite(v)) this.perks[k] += v;
+    }
+    this.perkLevels = { ...(snap.perkLevels || {}) };
+    this.duos = new Set(snap.duos || []);
+    this.level = Math.max(1, snap.level | 0);
+    this.xpNext = this.level > 1 ? Math.floor(55 * Math.pow(this.level, 1.55)) : 55;
+    this.pendingDrafts = Math.max(0, snap.pendingDrafts | 0);
+
+    const sp = snap.split || {};
+    s.damage *= sp.damageBase || 1;
+    s.fireRate *= sp.fireRateBase || 1;
+    s.crit += sp.critBase || 0;
+    s.critMult += sp.critMultBase || 0;
+    return { damage: sp.damage || 0, fireRate: sp.fireRate || 0, crit: sp.crit || 0, critMult: sp.critMult || 0 };
+  }
+
+  // No saved build (older saves): the old flat boost plus base damage that tracks enemy HP, plus free drafts.
+  // Exponent fitted in a headless sim: the extra damage needed to clear warp level w grows ~ (hp(w)/hp(1))^0.6-0.7.
+  _applyWarpFallback() {
+    const w = this.wave;
+    const warpLvl = this.save.asc.asc_warp || 0;
+    const warpMult = 1 + warpLvl * 0.35;
+    const extraMk = Math.floor((w - 1) * 0.48 * warpMult);
+    const extraSoldiers = Math.round((w * 1.6 + Math.pow(w, 0.85) * 2.5) * warpMult);
+    this.weaponMk += extraMk;
+    this.squad.add(extraSoldiers);
+    this.weaponRar = Math.max(this.weaponRar, Math.min(RARITIES.length - 1, Math.floor(w / 25)));
+    const hpRatio = waveScale(w).hp / waveScale(1).hp;
+    const catchUp = Math.pow(hpRatio, WARP_CATCHUP_EXP);
+    this.stats.damage = Math.min(1e120, this.stats.damage * Math.pow(1.012, Math.min(w, 500)) * warpMult * catchUp);
+
+    const drafts = Math.min(40, Math.floor(Math.sqrt(w - 1) * 2.5));
+    this.level = 1 + drafts;
+    this.xpNext = Math.floor(55 * Math.pow(this.level, 1.55));
+    this.pendingDrafts = drafts;
   }
 
   addDrones(n) {
@@ -333,6 +491,8 @@ export class Game {
       this.audio.achievement();
       this.ui.toast('SECTOR UNLOCKED', `Warp Point: Level ${n}`, 'Select from Main Menu');
     }
+    // Save this run's build at every warp point it reaches (not the one it warped into)
+    if (n % 10 === 1 && n > 1 && n !== this.runStartWave) this._recordWarpSnap(n);
 
     const isBoss = n % 5 === 0;
     if (this.renderer.setBiome) this.renderer.setBiome(biome);

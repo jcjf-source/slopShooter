@@ -108,7 +108,9 @@ class UIController {
     for (const sec of sectors) {
       const b = document.createElement('button');
       b.className = 'sectorBtn' + (sec === g.selectedSector ? ' on' : '');
-      b.textContent = sec === 1 ? 'Lv 1 (Start)' : `Warp Lv ${sec}`;
+      const saved = g.save.warpSnaps && g.save.warpSnaps[sec];
+      b.textContent = sec === 1 ? 'Lv 1 (Start)' : `Warp Lv ${sec}${saved ? ' ★' : ''}`;
+      if (saved) b.title = 'Your build from when you reached this level will be restored';
       b.onclick = () => {
         g.selectedSector = sec;
         this.renderMenu();

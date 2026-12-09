@@ -12,7 +12,7 @@ Zero-build modular ES-module browser game designed for direct deployment on **Gi
 - `src/renderer.js` — `WebGLRenderer`: Instanced WebGL2 3D meshes (`box`, `diamond`, `prism`, `cylinder`, `trooper`), infinite scrolling neon corridor floor shader, instanced additive energy streaks/glows/rings, and 2-pass HDR Bloom + tone mapping + dynamic chromatic aberration post-processing.
 - `src/overlay.js` — `UIOverlay`: 2D canvas synchronized to `renderer.project(...)` for floating damage numbers, shoot-to-upgrade gate frames & progress bars, ground telegraphs, elite/pylon HP bars, tactical radar, and touch joystick.
 - `src/entities.js` — `Squad` (base-10 tier compression, Dash, regen), `Enemy`, `Boss` (multi-bar HP, 3 phases, shield pylons, sweeping lasers), `GatePair` (shoot-to-upgrade evolution), `Barrel`, and `Pickup`.
-- `src/game.js` — Core simulation loop, spatial hash collisions, Super/Hyper-Crit math (`>100%` / `>200%` crit), Chain Lightning, Micro-Missiles, Singularity Vortexes, Sector Warp, Ascension, and `localStorage['squadSurgeV2']` persistence.
+- `src/game.js` — Core simulation loop, spatial hash collisions, Super/Hyper-Crit math (`>100%` / `>200%` crit), Chain Lightning, Micro-Missiles, Singularity Vortexes, Sector Warp (restores the build saved in `save.warpSnaps` when a warp point was reached, else an enemy-HP-calibrated boost plus free drafts), Ascension, and `localStorage['squadSurgeV2']` persistence.
 - `src/main.js` — Input manager, `UIController` modal/HUD bindings, save export/import, and `requestAnimationFrame` loop (`window.game` exposed).
 
 ## Controls
