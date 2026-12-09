@@ -4,6 +4,12 @@ import { Squad, Enemy, Boss, GatePair, Barrel, Pickup, MAX_GUNS } from './entiti
 
 const SAVE_KEY = 'squadSurgeV2';
 const CELL = 64;
+// Fine grid for crowd separation. Two enemies push apart within (r1 + r2) * 0.75, which is at most
+// SEP_CELL for any pair of enemies up to SEP_SMALL_R, so a 3x3 scan of SEP_CELL cells finds every
+// such neighbour while covering far less area than the 64px collision grid. Bigger enemies
+// (Siege Colossus) are kept out of it and checked separately.
+const SEP_SMALL_R = 26;
+const SEP_CELL = 40;
 const MAX_BULLETS = 2200;
 const MAX_ENEMY_BULLETS = 450;
 const MAX_PARTICLES = 1400;
@@ -52,6 +58,9 @@ export class Game {
 
     this.grid = new Map();
     this._usedGridCells = [];
+    this.sepGrid = new Map();
+    this._usedSepCells = [];
+    this._sepBig = [];
     this.aim = { x: W * 0.5, y: 120 };
     this.hudCache = {};
     this.achCheckCd = 0;
@@ -964,14 +973,15 @@ export class Game {
     const hit = new Set([src]);
     for (let j = 0; j < jumps; j++) {
       let best = null, bestD2 = 160 * 160;
-      for (const other of this.enemies) {
-        if (other.hp <= 0 || hit.has(other)) continue;
-        const d2 = dist2(cur.x, cur.y, other.x, other.y);
+      const from = cur;
+      this._queryGridRadius(from.x, from.y, 160, (other) => {
+        if (other.hp <= 0 || hit.has(other)) return;
+        const d2 = dist2(from.x, from.y, other.x, other.y);
         if (d2 < bestD2) {
           bestD2 = d2;
           best = other;
         }
-      }
+      });
       if (!best) break;
       hit.add(best);
       // Render glowing lightning streak in 3D
@@ -1180,6 +1190,19 @@ export class Game {
       if (arr.length === 0) this._usedGridCells.push(arr);
       arr.push(e);
     }
+
+    for (let i = 0; i < this._usedSepCells.length; i++) this._usedSepCells[i].length = 0;
+    this._usedSepCells.length = 0;
+    this._sepBig.length = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.radius > SEP_SMALL_R) { this._sepBig.push(e); continue; }
+      const key = (Math.floor(e.x / SEP_CELL) + 100) * 1000 + (Math.floor(e.y / SEP_CELL) + 100);
+      let arr = this.sepGrid.get(key);
+      if (!arr) { arr = []; this.sepGrid.set(key, arr); }
+      if (arr.length === 0) this._usedSepCells.push(arr);
+      arr.push(e);
+    }
   }
 
   _queryGrid(x, y, fn) {
@@ -1193,6 +1216,39 @@ export class Game {
           if (fn(arr[i]) === false) return;
         }
       }
+    }
+  }
+
+  // Soft crowd separation (heavy enemies resist being shoved by the crowd). Runs for every enemy
+  // every frame, so it uses its own fine grid and no per-neighbour closure: the old 64px 3x3
+  // scan cost hundreds of checks per enemy once a 1,800-enemy horde packed together.
+  _separate(e, sepMult) {
+    if (e.radius > SEP_SMALL_R) {
+      this._queryGrid(e.x, e.y, (other) => { this._push(e, other, sepMult); });
+      return;
+    }
+    const cx = Math.floor(e.x / SEP_CELL);
+    const cy = Math.floor(e.y / SEP_CELL);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const arr = this.sepGrid.get((cx + ox + 100) * 1000 + (cy + oy + 100));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) this._push(e, arr[i], sepMult);
+      }
+    }
+    for (let i = 0; i < this._sepBig.length; i++) this._push(e, this._sepBig[i], sepMult);
+  }
+
+  _push(e, other, sepMult) {
+    if (other === e) return;
+    const dx = e.x - other.x, dy = e.y - other.y;
+    const minR = (e.radius + other.radius) * 0.75;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > 0.01 && d2 < minR * minR) {
+      const d = Math.sqrt(d2);
+      const push = (minR - d) * 0.25 * sepMult;
+      e.x += (dx / d) * push;
+      e.y += (dy / d) * push;
     }
   }
 
@@ -1338,18 +1394,7 @@ export class Game {
       if (!e) continue;
       // Soft separation (heavy enemies resist being shoved by the crowd)
       const sepMult = 1 - (e.def.kbResist || 0);
-      if (sepMult > 0) this._queryGrid(e.x, e.y, (other) => {
-        if (other === e) return;
-        const dx = e.x - other.x, dy = e.y - other.y;
-        const minR = (e.radius + other.radius) * 0.75;
-        const d2 = dx * dx + dy * dy;
-        if (d2 > 0.01 && d2 < minR * minR) {
-          const d = Math.sqrt(d2);
-          const push = (minR - d) * 0.25 * sepMult;
-          e.x += (dx / d) * push;
-          e.y += (dy / d) * push;
-        }
-      });
+      if (sepMult > 0) this._separate(e, sepMult);
       const sepMaxX = e.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - e.radius : W - 22;
       e.x = clamp(e.x, 22, sepMaxX);
       if (!e.update(dt, this)) {
