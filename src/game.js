@@ -24,6 +24,10 @@ const BASE_SPLIT_STATS = ['damage', 'fireRate', 'crit', 'critMult'];
 const MULT_STATS = ['regen', 'odCharge', 'coinMult', 'xpMult', 'gatePower', 'gateCharge', 'blastMult', 'blastRadius', 'projSpeed', 'dropMult', 'recruitMult'];
 // Fallback warp damage grows with enemy HP to this power (fitted at 0.57-0.71 for Lv 11-101 in a headless sim)
 const WARP_CATCHUP_EXP = 0.72;
+// Crowd-clear perks every warped run is guaranteed, raised to a wave-scaled minimum level
+const WARP_CLEAR_KIT = ['chain', 'execute', 'pierce_all'];
+// Seconds after warping in over which the spawn rate ramps up to full
+const WARP_RAMP_TIME = 10;
 
 export class Game {
   constructor(renderer, overlay, audio, ui) {
@@ -146,6 +150,7 @@ export class Game {
     this.phaseTimer = 0.8;
     this.spawnQueue = [];
     this.spawnTimer = 0;
+    this.warpRamp = 0;
     this.barrelTimer = 8;
 
     this.coins = 0;
@@ -283,6 +288,10 @@ export class Game {
         this._applyWarpFallback();
         this.warpSource = 'fallback';
       }
+      this._applyWarpClearKit();
+      // Breathing room on arrival: Overdrive ready and the horde ramps in
+      this.odCharge = 100;
+      this.warpRamp = WARP_RAMP_TIME;
     }
 
     // In-run damage/fire-rate/crit bonuses add onto these; anti-synergy penalties only punish in-run excess!
@@ -445,6 +454,25 @@ export class Game {
     this.level = 1 + drafts;
     this.xpNext = Math.floor(55 * Math.pow(this.level, 1.55));
     this.pendingDrafts = drafts;
+  }
+
+  // Raises the crowd-clear perks to a wave-scaled floor; never lowers what a restored build already has
+  _applyWarpClearKit() {
+    const floor = 1 + Math.floor(Math.sqrt(this.wave) / 3);
+    for (const id of WARP_CLEAR_KIT) {
+      const perk = LEVEL_PERKS.find((p) => p.id === id);
+      if (!perk) continue;
+      const target = Math.min(perk.max, floor);
+      let lvl = this.perkLevels[id] || 0;
+      while (lvl < target) {
+        lvl++;
+        this.perkLevels[id] = lvl;
+        perk.apply(this, lvl);
+      }
+    }
+    for (const syn of DUO_SYNERGIES) {
+      if ((this.perkLevels[syn.req[0]] || 0) >= 2 && (this.perkLevels[syn.req[1]] || 0) >= 2) this.duos.add(syn.id);
+    }
   }
 
   addDrones(n) {
@@ -1780,6 +1808,7 @@ export class Game {
 
   _updateDirector(dt) {
     if (this.phase === 'wave') {
+      if (this.warpRamp > 0) this.warpRamp = Math.max(0, this.warpRamp - dt);
       if (this.spawnQueue.length > 0) {
         this.spawnTimer -= dt;
         if (this.spawnTimer <= 0 && this.enemies.length < MAX_LIVE_ENEMIES) {
@@ -1798,7 +1827,8 @@ export class Game {
               this.renderer.triggerPortalSurge(1.25);
             }
           }
-          this.spawnTimer = 0.14;
+          // Rows arrive up to 4x slower right after a warp, easing to the normal rate
+          this.spawnTimer = 0.14 * (1 + 3 * this.warpRamp / WARP_RAMP_TIME);
         }
       }
 
