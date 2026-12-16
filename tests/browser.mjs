@@ -28,6 +28,8 @@ async function load(browser,origin,width,height,dpr=0,manual=true){
     };
   });
   await page.goto(origin,{waitUntil:'networkidle'});
+  await page.waitForSelector('#boot',{state:'detached'});
+  assert.equal(await page.locator('#menu').evaluate(el=>el.inert),false);
   await page.evaluate(()=>document.fonts.ready);
   assert.equal(await page.evaluate(()=>!!window.game?.renderer.supported),true,JSON.stringify(reports));
   return page;
