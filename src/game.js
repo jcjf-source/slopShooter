@@ -1,5 +1,13 @@
-import { W, VIEW_H, SPAWN_FAR, SPAWN_NEAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, dist2, pick, weightedPick, fmtNum, toRoman, waveScale, mkScale, getBiome } from './utils.js';
-import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, DUO_SYNERGIES, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES, multiShotStreams, MAX_MULTI } from './data.js';
+import { planFlank, tickFlank, drawFlank } from './flanks.js';
+import { courses, settleRoute, pullWell, drawSectorStrike } from './routes.js';
+import { pelletCount } from './mods.js';
+import { readCareer, MULT_STATS, WARP_SNAP_VERSION, MAX_DRONE_POWER } from './save.js';
+import { RangeSession } from './range.js';
+import { cadence, tickWeapon, resetWeapon, recoil, recoilOffset, emitter, rayContacts, panAt, depthAt, drawRound, drawRay, drawCharge } from './arsenal.js';
+import { bankKills, cleanPlan, createRun, heatBonus, draftPool, autoPick, clearWave } from './operations.js';
+import { planWave, spawnRow, tickField } from './director.js';
+import { BIOMES, W, VIEW_H, SPAWN_FAR, SPAWN_NEAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, dist2, pick, weightedPick, fmtNum, toRoman, waveScale, mkScale, getBiome } from './utils.js';
+import { PRISM_GATE_MULT, WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, POWERUPS, LEVEL_PERKS, DUO_SYNERGIES, UPGRADES, ASCENSION_NODES, ACHIEVEMENTS, rollRarity, computeWeaponProfile, getWeaponMatchup, WAVE_ARCHETYPES, multiShotStreams, MAX_MULTI } from './data.js';
 import { Squad, Enemy, Boss, GatePair, Barrel, Pickup, MAX_GUNS } from './entities.js';
 
 const SAVE_KEY = 'squadSurgeV2';
@@ -10,24 +18,30 @@ const CELL = 64;
 // (Siege Colossus) are kept out of it and checked separately.
 const SEP_SMALL_R = 26;
 const SEP_CELL = 40;
-const MAX_BULLETS = 2200;
+const MAX_BULLETS = 820;
+const MAX_DRONES = 18;
 const MAX_ENEMY_BULLETS = 450;
-const MAX_PARTICLES = 1400;
+const PARTICLE_LIMITS = [240,540,1050];
 const MAX_RINGS = 80;
 const MAX_LIVE_ENEMIES = 1800;
 
 // Sector Warp build snapshots (save.warpSnaps[level])
-const WARP_SNAP_VERSION = 1;
 // Kept as base + in-run parts so weapon anti-synergies (which only punish in-run excess) survive a restore
 const BASE_SPLIT_STATS = ['damage', 'fireRate', 'crit', 'critMult'];
-// Stats that perks and upgrades multiply; the rest are stored as additive deltas
-const MULT_STATS = ['regen', 'odCharge', 'coinMult', 'xpMult', 'gatePower', 'gateCharge', 'blastMult', 'blastRadius', 'projSpeed', 'dropMult', 'recruitMult'];
 // Fallback warp damage grows with enemy HP to this power (fitted at 0.57-0.71 for Lv 11-101 in a headless sim)
 const WARP_CATCHUP_EXP = 0.72;
 // Crowd-clear perks every warped run is guaranteed, raised to a wave-scaled minimum level
 const WARP_CLEAR_KIT = ['chain', 'execute', 'pierce_all'];
 // Seconds after warping in over which the spawn rate ramps up to full
 const WARP_RAMP_TIME = 10;
+
+// Closest point on a projectile path. Looking only at the end of the frame
+// lets fast rounds jump right through gates and thin ranks on a phone.
+function segmentDistance2(x,y,ax,ay,bx,by) {
+  const dx=bx-ax, dy=by-ay;
+  const t=clamp(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1),0,1);
+  return dist2(x,y,ax+t*dx,ay+t*dy);
+}
 
 export class Game {
   constructor(renderer, overlay, audio, ui) {
@@ -40,11 +54,13 @@ export class Game {
     this.time = 0;
     this.hitstop = 0;
     this.shake = 0;
-    this.autoAim = false;
+    this.manualStick=false;
+    this.autoAim = true;
     this.autoDraft = false;
     this.autoRecruit = false;
 
     this.save = this.loadSave();
+    this.plan = cleanPlan(this.save, this.save.plan);
     this.selectedSector = 1;
 
     // Runtime arrays
@@ -57,6 +73,10 @@ export class Game {
     this.pickups = [];
     this.hazards = [];
     this.particles = [];
+    this.sparkPool=[];
+    this.arcId=0;
+    this.gridStep=0;
+    this.particleLimit=PARTICLE_LIMITS[renderer.qualityLevel??2];
     this.debris = [];
     this.deathPops = [];
     this.rings = [];
@@ -83,37 +103,14 @@ export class Game {
     this._resetRuntime();
   }
 
-  loadSave() {
-    const def = {
-      medals: 0,
-      cores: 0,
-      ascensions: 0,
-      bestWave: 1,
-      ascWave: 1, // best level reached since the last Ascension
-      bestScore: 0,
-      unlockedSectors: [1],
-      warpSnaps: {},
-      kills: 0,
-      runs: 0,
-      up: {},
-      asc: {},
-      ach: {},
-    };
+  loadSave(supplied) {
     try {
-      const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return def;
-      const parsed = JSON.parse(raw);
-      const merged = { ...def, ...parsed };
-      if (!Array.isArray(merged.unlockedSectors) || merged.unlockedSectors.length === 0) {
-        merged.unlockedSectors = [1];
-      }
-      if (!merged.warpSnaps || typeof merged.warpSnaps !== 'object') merged.warpSnaps = {};
-      // Older saves: allow one ascension based on their best level so far
-      if (typeof merged.ascWave !== 'number') merged.ascWave = merged.bestWave || 1;
-      Game.refundOverCap(merged);
-      return merged;
+      const parsed = supplied ?? JSON.parse(localStorage.getItem(SAVE_KEY));
+      const save = readCareer(parsed);
+      Game.refundOverCap(save);
+      return save;
     } catch {
-      return def;
+      return readCareer();
     }
   }
 
@@ -135,6 +132,7 @@ export class Game {
   }
 
   writeSave() {
+    if (this.range) return;
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(this.save));
     } catch {
@@ -142,12 +140,19 @@ export class Game {
     }
   }
 
-  _resetRuntime() {
+  _resetRuntime(range = null) {
+    this.range = range;
     this.hitstop = 0;
     this.shake = 0;
-    this.wave = this.selectedSector || 1;
+    this.manualStick=false;
+    this.time = 0;
+    this.run = createRun(this.save, range ? { mode: 'range', kit: range.id, heat: [] } : this.plan);
+    this.fx=this.run.fx;
+    this.roll=this.run.random;
+    this.wave = range || this.run.mission ? 1 : this.selectedSector || 1;
     this.phase = 'intermission';
     this.phaseTimer = 0.8;
+    this.routeOptions=null;
     this.spawnQueue = [];
     this.spawnTimer = 0;
     this.warpRamp = 0;
@@ -169,7 +174,7 @@ export class Game {
     this.comboTimer = 0;
 
     this.overdrive = 0;
-    this.odCharge = 0;
+    this.odCharge = this.odPending = 0;
     this.volleyCount = 0;
     this.vampKillCount = 0;
     this.cryoPulseCd = 3;
@@ -187,7 +192,12 @@ export class Game {
     this.lastStand = 0;
     this.lastStandUsed = false;
 
-    this.weaponId = 'rifle';
+    this.trigger = null;
+    this.weaponId = this.run.kit;
+    this.reserveId = this.run.reserve;
+    this.swapCd = this.drawTime = this.drawWindow = this.quickdraw = 0;
+    this.swapDelay = 2.4 - this.run.rank*.2;
+    this.drawDuration = 2.25 + this.run.rank*.25;
     this.weaponRar = 0;
     this.weaponMk = 1;
 
@@ -248,7 +258,12 @@ export class Game {
     this.beams.length = 0;
     this.floatTexts.length = 0;
     this.drones.length = 0;
+    this.dronePower=0;
     this.vortexes.length = 0;
+    this.delayedBlasts.length = 0;
+    this.freshArsenal = 0;
+    this.waveArchetype = null;
+    this.draftChoices = [];
     this.boss = null;
     this.pendingDrafts = 0;
 
@@ -259,14 +274,27 @@ export class Game {
       this.spawnRing(this.squad.x, this.squad.y, 90, tier.color, 0.85);
     };
 
-    // Apply Permanent Armory Upgrades
-    for (const u of UPGRADES) {
+    // Operations have their own standard-issue gear. They never inherit the
+    // player's account advantages or horde checkpoint.
+    if (this.run.mission) {
+      const m = this.run.mission;
+      this.squad.add(17 + Math.min(28, m.waves * 2));
+      this.weaponRar = 2;
+      this.weaponMk = 3 + Math.floor(m.waves / 2);
+      this.stats.armor = 4;
+      this.stats.damage = 1.25;
+      this.stats.gateCharge = 1.35;
+      this.stats.xpMult = 1.4;
+      this.odCharge = 100;
+    }
+    if (this.run.kit==='machinegun') this.perks.pierce++;
+    for (const u of range || this.run.mission ? [] : UPGRADES) {
       const lvl = this.save.up[u.id] || 0;
       if (lvl > 0) u.apply(this, lvl);
     }
 
     // Apply Ascension Nodes
-    for (const n of ASCENSION_NODES) {
+    for (const n of range || this.run.mission ? [] : ASCENSION_NODES) {
       const lvl = this.save.asc[n.id] || 0;
       if (lvl > 0) n.apply(this, lvl);
     }
@@ -308,20 +336,45 @@ export class Game {
       this.stats.critMult += runSplit.critMult;
     }
 
+    if (this.run.rules.has('draft')) this.draftRerolls = 0;
     this.diff = waveScale(this.wave);
-    this.renderer.setBiome(getBiome(this.wave));
+    this.biome = BIOMES[this.run.mission?.world] || getBiome(this.wave);
+    this.renderer.setBiome(this.biome);
+  }
+
+  startRange(id = this.plan.kit, returnPage = '', variant=0) {
+    if (this.state !== 'menu' || !this.renderer.supported) return;
+    const range=new RangeSession(id,returnPage);
+    range.variant=[1,2].includes(variant)?variant:0;
+    range.setup(this);
+  }
+
+  leaveRange() {
+    if (!this.range) return;
+    this.audio.setSolo?.(false);
+    this.audio.stopWeapon?.();
+    this.range = null;
+    this.state = 'menu';
+    this.ui.syncOverlays();
   }
 
   startRun(sector = 1) {
+    if (this.range) return;
+    if (this.state==='playing'||this.state==='paused'||this.state==='draft') bankKills(this);
+    this.plan = cleanPlan(this.save,this.plan);
+    this.save.plan = this.plan;
     this.selectedSector = sector;
     this.save.runs++;
     this.writeSave();
     this._resetRuntime();
     this.state = 'playing';
-    this.ui.syncOverlays();
-    const sub = this.warpSource === 'snapshot' ? 'SAVED BUILD RESTORED' : getBiome(this.wave).name;
-    this.showBanner(`LEVEL ${this.wave}`, sub, getBiome(this.wave).accent);
     this.startWave(this.wave);
+    this.ui.syncOverlays();
+    if (!this.boss) {
+      const sub = this.warpSource === 'snapshot' ? 'SAVED BUILD RESTORED' : this.biome.name;
+      this.showBanner(this.run.mission?.name || `WAVE ${this.wave}`, sub, this.biome.accent);
+    }
+    this._updateCamera();
     // Restored or granted level-ups are drafted straight away
     if (this.pendingDrafts > 0) this.openDraft();
   }
@@ -330,13 +383,7 @@ export class Game {
 
   // Damage estimate with transient buffs (Overdrive, Rapid Fire) ignored, for comparing builds
   _buildDps() {
-    const od = this.overdrive, rapid = this.powers.rapid;
-    this.overdrive = 0;
-    this.powers.rapid = 0;
-    const dps = this.estimateDps();
-    this.overdrive = od;
-    this.powers.rapid = rapid;
-    return dps;
+    return this.estimateDps(true);
   }
 
   _captureBase() {
@@ -348,7 +395,7 @@ export class Game {
       perks: { ...this.perks },
       mk: this.weaponMk,
       count: this.squad.count,
-      drones: this.drones.length,
+      drones: this.dronePower,
       dps: this._buildDps(),
     };
   }
@@ -376,10 +423,11 @@ export class Game {
       v: WARP_SNAP_VERSION,
       power,
       weaponId: this.weaponId,
+      reserveId: this.reserveId,
       rar: this.weaponRar,
       mk: this.weaponMk - base.mk,
       count: Math.max(0, this.squad.count - base.count),
-      drones: Math.max(0, this.drones.length - base.drones),
+      drones: Math.max(0, this.dronePower - base.drones),
       level: this.level,
       pendingDrafts: this.pendingDrafts,
       perkLevels: { ...this.perkLevels },
@@ -404,7 +452,9 @@ export class Game {
   // Applies a snapshot on top of today's Armory/Ascension. Returns the in-run stat split, applied once base* is set.
   _applyWarpSnap(snap) {
     const warpMult = 1 + (this.save.asc.asc_warp || 0) * 0.35;
-    if (WEAPON_MAP[snap.weaponId]) this.weaponId = snap.weaponId;
+    if (Object.hasOwn(WEAPON_MAP,snap.weaponId)) this.weaponId = snap.weaponId;
+    if (Object.hasOwn(WEAPON_MAP,snap.reserveId)) this.reserveId=snap.reserveId;
+    if (this.weaponId===this.reserveId) this.reserveId=this.weaponId==='rifle'?'shotgun':'rifle';
     this.weaponRar = Math.max(this.weaponRar, Math.min(RARITIES.length - 1, snap.rar | 0));
     this.weaponMk += Math.round((snap.mk || 0) * warpMult);
     if (snap.count > 0) this.squad.add(Math.round(snap.count * warpMult));
@@ -422,10 +472,11 @@ export class Game {
       if (typeof this.perks[k] === 'number' && Number.isFinite(v)) this.perks[k] += v;
     }
     this.perkLevels = { ...(snap.perkLevels || {}) };
-    this.duos = new Set(snap.duos || []);
+    this.duos = new Set(Array.isArray(snap.duos)?snap.duos:[]);
+    this.run.duos=this.duos.size;
     this.level = Math.max(1, snap.level | 0);
     this.xpNext = this.level > 1 ? Math.floor(55 * Math.pow(this.level, 1.55)) : 55;
-    this.pendingDrafts = Math.max(0, snap.pendingDrafts | 0);
+    this.pendingDrafts = clamp(snap.pendingDrafts | 0,0,40);
 
     const sp = snap.split || {};
     s.damage *= sp.damageBase || 1;
@@ -473,46 +524,54 @@ export class Game {
     for (const syn of DUO_SYNERGIES) {
       if ((this.perkLevels[syn.req[0]] || 0) >= 2 && (this.perkLevels[syn.req[1]] || 0) >= 2) this.duos.add(syn.id);
     }
+    this.run.duos=this.duos.size;
   }
 
   addDrones(n) {
-    for (let i = 0; i < n; i++) {
+    this.dronePower=Math.min(MAX_DRONE_POWER,this.dronePower+Math.max(0,n|0));
+    while(this.drones.length<Math.min(MAX_DRONES,this.dronePower)){
       this.drones.push({
         ang: (this.drones.length * 2.1) % (Math.PI * 2),
-        cd: rand(0.1, 0.5),
+        cd: this.roll(0.1, 0.5),
       });
     }
   }
 
-  estimateDps() {
+  estimateDps(sustained=false) {
     const w = WEAPON_MAP[this.weaponId];
     const rar = RARITIES[this.weaponRar];
     const prof = computeWeaponProfile(w, this.stats);
     const mkMult = mkScale(this.weaponMk);
-    const epicRof = this.weaponRar >= 3 ? 1.2 : 1.0;
-    const rawRate = w.rate * prof.effRof * epicRof * (this.powers.rapid > 0 ? 2 : 1) * (this.overdrive > 0 ? 2.2 : 1);
-    const effRate = Math.min(rawRate, w.rate * 5.0);
-    const rateOver = Math.sqrt(Math.max(1, rawRate / (w.rate * 5.0)));
-    const pellets = w.pellets + (this.weaponId === 'shotgun' && this.weaponRar >= 3 ? 2 : 0);
+    const timing = cadence(this, w, prof, sustained);
+    const effRate = timing.frequency;
+    const rateOver = timing.damageScale;
+    const pellets = pelletCount(this,w,timing.mod);
     const streams = Math.min(MAX_GUNS, this.squad.figures.length) * multiShotStreams(this.stats.multi);
-    const avgCrit = 1 + Math.min(1, prof.effCrit) * (prof.effCritMult - 1) + Math.max(0, prof.effCrit - 1) * 1.5;
-    return w.dmg * rar.mult * mkMult * prof.effDmg * rateOver * this.squad.gunMult * pellets * effRate * streams * avgCrit * 0.25;
+    const cm=prof.effCritMult;
+    const expected=c=>c<1 ? 1+c*(cm-1) : c<2 ? c*cm : cm*(2+1.5*Math.min(1,c-2));
+    const finishShare=timing.mod?.id==='echo'?.6:timing.mod?.id==='double'?.56:.48;
+    const avgCrit=w.id==='rifle' ? (1-finishShare)*expected(prof.effCrit)+finishShare*expected(prof.effCrit+.25) : expected(prof.effCrit);
+    const temporary=sustained ? 1 : this.fireBonus();
+    return w.dmg * rar.mult * mkMult * prof.effDmg * rateOver * this.squad.gunMult * pellets * effRate * streams * avgCrit * temporary * .25;
   }
 
   startWave(n) {
     this.wave = n;
     this.phase = 'wave';
-    this.diff = waveScale(n);
-    const biome = getBiome(n);
-    this.renderer.setBiome(biome);
-
-    if (n > this.save.bestWave || n > (this.save.ascWave || 0)) {
+    const isBoss = planWave(this, n);
+    this.run.flank=planFlank(this.run,n);
+    const biome = this.biome;
+    const arch = this.waveArchetype;
+    this.gates.length = 0;
+    this.hazards.length = 0;
+    this.enemyBullets.length = 0;
+    if (!this.run.mission && n>this.runStartWave && (n > this.save.bestWave || n > (this.save.ascWave || 0))) {
       this.save.bestWave = Math.max(this.save.bestWave, n);
       this.save.ascWave = Math.max(this.save.ascWave || 0, n);
       this.writeSave();
     }
     // Unlock Sector Warp every 10 levels
-    if (n % 10 === 1 && !this.save.unlockedSectors.includes(n)) {
+    if (!this.run.mission && n % 10 === 1 && !this.save.unlockedSectors.includes(n)) {
       this.save.unlockedSectors.push(n);
       this.save.unlockedSectors.sort((a, b) => a - b);
       this.writeSave();
@@ -520,50 +579,16 @@ export class Game {
       this.ui.toast('SECTOR UNLOCKED', `Warp Point: Level ${n}`, 'Select from Main Menu');
     }
     // Save this run's build at every warp point it reaches (not the one it warped into)
-    if (n % 10 === 1 && n > 1 && n !== this.runStartWave) this._recordWarpSnap(n);
+    if (!this.run.mission && n % 10 === 1 && n > 1 && n !== this.runStartWave) this._recordWarpSnap(n);
 
-    const isBoss = n % 5 === 0;
-    if (this.renderer.setBiome) this.renderer.setBiome(biome);
-    const totalCount = 1800;
-
-    const avail = Object.entries(ENEMY_TYPES).filter(([k, def]) => k !== 'colossus' && n >= def.minWave);
-    // Telegraphed Wave Archetype on non-boss waves (Wave 2+) with Counter-Pick Weapon Gate
-    const eligibleArch = !isBoss ? WAVE_ARCHETYPES.filter((a) => n >= a.minWave) : [];
-    const arch = eligibleArch.length > 0 ? eligibleArch[(n - 2) % eligibleArch.length] : null;
-    this.waveArchetype = arch;
-
-    this.spawnQueue.length = 0;
-    for (let i = 0; i < totalCount; i++) {
-      const [kind] = weightedPick(avail, ([k]) => {
-        if (arch && arch.weights[k] != null) return arch.weights[k];
-        if (k === 'zombie') return Math.max(24, 72 - n * 0.45);
-        if (k === 'runner') return 18 + Math.min(26, n * 0.4);
-        if (k === 'tank') return 8 + Math.min(20, n * 0.35);
-        if (k === 'shooter') return 12 + Math.min(22, n * 0.35);
-        if (k === 'splitter') return 9 + Math.min(18, n * 0.25);
-        if (k === 'brute') return 4 + Math.min(14, n * 0.2);
-        if (k === 'sniper') return 6 + Math.min(16, n * 0.22);
-        if (k === 'summoner') return 3 + Math.min(10, n * 0.15);
-        return 10;
-      });
-      this.spawnQueue.push(kind);
-    }
-    // Inject 1..4 occasional colossal Siege Titans (100x Shambler HP!) lumbering out of the portal on Wave 2+
-    if (n >= 2) {
-      const colCount = Math.min(4, Math.floor((n + 1) / 3));
-      for (let c = 0; c < colCount; c++) {
-        const idx = Math.floor(this.spawnQueue.length * (0.28 + (c + 0.5) / (colCount + 0.8) * 0.58));
-        this.spawnQueue.splice(clamp(idx, 20, this.spawnQueue.length), 0, 'colossus');
-      }
-    }
-    this.spawnTimer = 0.08;
+    // Gate position and type are drawn independently of combat random numbers.
     // Spawn 3 right-side gates on regular waves (4 on boss waves): 1 Counter-Pick Weapon Gate + Upgrade Gates
     const minRar = this.pendingBossReward ? Math.min(4, 2 + Math.floor(n / 25)) : 0;
     this.pendingBossReward = false;
     const usedIds = [];
     const gateStarts = isBoss ? [-100, -480, -860, -1240] : [-40, -420, -800];
     const weaponIdx = (n - 1) % gateStarts.length;
-    const counterWeapon = arch ? pick(arch.counters) : null;
+    const counterWeapon = arch ? arch.counters[Math.floor(this.run.gateRng()*arch.counters.length)] : null;
     for (let gi = 0; gi < gateStarts.length; gi++) {
       const gp = new GatePair(n, this, minRar, gateStarts[gi], usedIds, gi === weaponIdx, gi === weaponIdx ? counterWeapon : null);
       usedIds.push(gp.slot.def.id);
@@ -571,13 +596,13 @@ export class Game {
     }
 
     if (isBoss) {
-      const bossNum = Math.floor(n / 5);
+      const bossNum = Math.ceil(n / 5);
       this.boss = new Boss(n, bossNum, this);
       this.audio.bossWarn();
       this.renderer.bossDanger = 1.0;
       if (this.renderer.triggerPortalSurge) this.renderer.triggerPortalSurge(1.4);
       this.showBanner(
-        this.boss.mega ? '⚠ MEGA-BOSS DETECTED ⚠' : '⚠ BOSS APPROACHING ⚠',
+        this.boss.finale ? 'CORE BREACH' : this.boss.mega ? 'MEGA-BOSS' : 'BOSS APPROACHING',
         this.boss.getName(),
         '#ff3868'
       );
@@ -593,6 +618,7 @@ export class Game {
   }
 
   addShake(amt) {
+    if(this.reducedMotion)return;
     this.shake = Math.min(26, Math.max(this.shake, amt));
     this.renderer.chromatic = Math.min(0.012, 0.0012 + amt * 0.00045);
   }
@@ -603,51 +629,49 @@ export class Game {
   }
 
   spawnSpark(x, y, z, rgb, speedMult = 1) {
-    if (this.particles.length >= MAX_PARTICLES) return;
-    const ang = rand(0, Math.PI * 2);
-    const spd = rand(70, 220) * speedMult;
-    this.particles.push({
-      x, y, z,
-      vx: Math.cos(ang) * spd,
-      vy: Math.sin(ang) * spd,
-      vz: rand(60, 220) * speedMult,
-      size: rand(3.5, 8.5),
-      r: rgb[0], g: rgb[1], b: rgb[2],
-      life: rand(0.18, 0.42),
-      maxLife: 0.42,
-    });
+    if (this.particles.length >= this.particleLimit) return;
+    const ang = this.fx(0,Math.PI*2), speed=this.fx(70,220)*speedMult;
+    const p=this.sparkPool.pop()||{};
+    p.x=x;p.y=y;p.z=z;
+    p.vx=Math.cos(ang)*speed;p.vy=Math.sin(ang)*speed;p.vz=this.fx(60,220)*speedMult;
+    p.size=this.fx(3.5,8.5);
+    p.r=rgb[0];p.g=rgb[1];p.b=rgb[2];
+    p.life=this.fx(.18,.42);p.maxLife=.42;
+    this.particles.push(p);
   }
 
   spawnGlowParticle(x, y, z, size, rgb, life = 0.25) {
-    if (this.particles.length >= MAX_PARTICLES) return;
-    this.particles.push({
-      x, y, z, vx: 0, vy: 0, vz: 15,
-      size, r: rgb[0], g: rgb[1], b: rgb[2],
-      life, maxLife: life,
-    });
+    if (this.particles.length >= this.particleLimit) return;
+    const p=this.sparkPool.pop()||{};
+    p.x=x;p.y=y;p.z=z;
+    p.vx=0;p.vy=0;p.vz=15;
+    p.size=size;
+    p.r=rgb[0];p.g=rgb[1];p.b=rgb[2];
+    p.life=p.maxLife=life;
+    this.particles.push(p);
   }
 
   spawnDebris(x, y, z, rgb, count = 6, sizeScale = 1.0) {
     for (let i = 0; i < count; i++) {
       if (this.debris.length >= 110) this.debris.shift();
-      const ang = rand(0, Math.PI * 2);
-      const spd = rand(65, 230) * sizeScale;
-      const sx = rand(9, 20) * sizeScale;
-      const sy = rand(6, 15) * sizeScale;
-      const sz = rand(6, 14) * sizeScale;
+      const ang = this.fx(0, Math.PI * 2);
+      const spd = this.fx(65, 230) * sizeScale;
+      const sx = this.fx(9, 20) * sizeScale;
+      const sy = this.fx(6, 15) * sizeScale;
+      const sz = this.fx(6, 14) * sizeScale;
       this.debris.push({
-        kind: Math.random() < 0.28 ? 'diamond' : 'box',
-        x: x + rand(-28, 28),
-        y: y + rand(-22, 22),
-        z: z + rand(-18, 28),
+        kind: this.fx() < 0.28 ? 'diamond' : 'box',
+        x: x + this.fx(-28, 28),
+        y: y + this.fx(-22, 22),
+        z: z + this.fx(-18, 28),
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        vz: rand(140, 310),
-        rx: rand(0, 6.28), ry: rand(0, 6.28), rz: rand(0, 6.28),
-        vrx: rand(-9, 9), vry: rand(-9, 9), vrz: rand(-9, 9),
+        vz: this.fx(140, 310),
+        rx: this.fx(0, 6.28), ry: this.fx(0, 6.28), rz: this.fx(0, 6.28),
+        vrx: this.fx(-9, 9), vry: this.fx(-9, 9), vrz: this.fx(-9, 9),
         sx, sy, sz,
         r: rgb[0], g: rgb[1], b: rgb[2],
-        life: rand(1.1, 2.0),
+        life: this.fx(1.1, 2.0),
         maxLife: 2.0,
       });
     }
@@ -672,6 +696,56 @@ export class Game {
     this.hazards.push({ kind: 'beam', x1, y1, x2, y2, t: dur, dur, dmg, active: false, pct, src });
   }
 
+  // Both slots share the mark and rarity of the run. Stat remapping and
+  // the six-second arsenal bonus are granted by gates only, never by swapping.
+  equipWeapon(id, gate=false) {
+    if(!Object.hasOwn(WEAPON_MAP,id)||id===this.weaponId)return false;
+    const prime=!gate && this.drawWindow>0;
+    this.reserveId=this.weaponId;
+    this.weaponId=id;
+    this.quickdraw=prime?this.drawDuration:0;
+    this.drawTime=prime?0:gate?.11:.146;
+    this.swapCd=gate?.42:this.swapDelay;
+    this.drawWindow=0;
+    resetWeapon(this);
+    // Give the new signature the stage while old projectiles finish their flight.
+    for(let i=this.beams.length-1;i>=0;i--)if(this.beams[i].kind==='laser')this.beams.splice(i,1);
+    const w=WEAPON_MAP[id], sq=this.squad;
+    this.audio.equip?.(id,prime,panAt(sq.x));
+    if(!gate){
+      this.run.swaps++;
+      this.addFloatText(sq.x,sq.y,75,prime?'QUICKDRAW  +50%':w.name.toUpperCase(),w.color,18);
+      this.spawnRing(sq.x,sq.y,prime?145:72,w.rgb,.33);
+      this.renderer.flash?.(sq.x,sq.y,w.rgb,prime?3.15:1.77);
+      if(prime)this.run.quickdraws++;
+    }
+    return true;
+  }
+
+  swapWeapon() {
+    if(this.range || this.state!=='playing'||this.swapCd>0)return false;
+    return this.equipWeapon(this.reserveId);
+  }
+
+  // This same window lights the command, the squad and the actual counter.
+  dashWindow() {
+    const sq=this.squad;
+    const nearShot=this.enemyBullets.some(b=>dist2(sq.x,sq.y,b.x,b.y)<74*74);
+    const nearStrike=this.hazards.some(h=>{
+      if (h.t>.42) return false;
+      if (h.kind==='circle') return dist2(sq.x,sq.y,h.x,h.y)<(h.r+18)**2;
+      const ux=h.x2-h.x1,uy=h.y2-h.y1;
+      const t=clamp(((sq.x-h.x1)*ux+(sq.y-h.y1)*uy)/(ux*ux+uy*uy||1),0,1);
+      return dist2(sq.x,sq.y,h.x1+t*ux,h.y1+t*uy)<35**2;
+    });
+    const b = this.boss;
+    const dodgeCharge = b?.state === 'windup' && b.atkTimer < .39 &&
+      dist2(sq.x,sq.y,b.chargeTargetX,b.chargeTargetY) < 95*95;
+    const dodgeSweep = b?.sweepTimer > 0 && segmentDistance2(sq.x,sq.y,b.x,b.y,
+      b.x + Math.cos(b.sweepAng)*900,b.y + Math.sin(b.sweepAng)*900) < 64*64;
+    return nearShot||nearStrike||dodgeCharge||dodgeSweep;
+  }
+
   triggerDash(axis) {
     if (this.state !== 'playing' || this.squad.dashCd > 0) return;
     let dx = axis.x, dy = axis.y;
@@ -683,12 +757,37 @@ export class Game {
       dx = ax / len;
       dy = ay / len;
     }
+    const sq=this.squad;
+    const perfect=this.dashWindow();
+    if(perfect){
+      this.run.dodges++;
+      this.swapCd=0;
+      this.drawWindow=1.65;
+      if(this.boss?.deflect(this)){
+        this.hitstop=Math.max(this.hitstop,.044);
+        this.addShake(4);
+      }else this.audio.gateTick(2);
+      this.odCharge=Math.min(100,this.odCharge+28);
+      this.score+=500*this.wave;
+      this.addFloatText(sq.x,sq.y,72,'PERFECT DASH','#69fff1',18);
+      this.powers.shield=Math.max(this.powers.shield,.75);
+    }
+    if(this.run.kit==='rifle') {
+      for(let i=this.enemyBullets.length-1;i>=0;i--){
+        const b=this.enemyBullets[i];
+        if(dist2(sq.x,sq.y,b.x,b.y)<165*165)this.enemyBullets.splice(i,1);
+      }
+      for(const e of this.enemies)if(dist2(sq.x,sq.y,e.x,e.y)<165*165)e.stunTimer=.84;
+      this.spawnRing(sq.x,sq.y,165,[.18,.85,1],.37);
+    }
+    this.run.dashImpact=this.run.kit==='shotgun';
+    this.renderer.flash?.(sq.x,sq.y,[.13,.9,1],2);
     this.squad.dashTimer = 0.22;
-    this.squad.dashCd = this.stats.dashCd;
+    this.squad.dashCd = this.stats.dashCd * (perfect ? .48 : 1);
     if (this.lastStand > 0) this._escapeLastStand();
     this.squad.dashVx = dx * 880;
     this.squad.dashVy = dy * 880;
-    this.audio.dash();
+    this.audio.dash(dx);
     this.spawnRing(this.squad.x, this.squad.y, 70, [0.25, 0.96, 1.0], 0.35);
 
     if (this.perks.dashNova > 0) {
@@ -699,8 +798,15 @@ export class Game {
 
   triggerOverdrive() {
     if (this.state !== 'playing' || this.odCharge < 100 || this.overdrive > 0) return;
-    this.odCharge = 0;
-    this.overdrive = 6.5;
+    this.odCharge = this.odPending = 0;
+    this.run.drives++;
+    this.overdrive = 5.5;
+    if (this.perkLevels.barrage) {
+      for (let i=0;i<6;i++) this.delayedBlasts.push({
+        delay: .1+i*.28, x: 142+92*(i%2), y: 498-i*198,
+        radius: 188, dmg: this.estimateDps()*.84, rgb: [1,.46,.08],
+      });
+    }
     this.hitstop = 0.05;
     this.addShake(15);
     this.audio.overdrive();
@@ -714,10 +820,11 @@ export class Game {
       }
     }
     this.spawnRing(this.squad.x, this.squad.y, 280, [0.85, 0.4, 1.0], 0.65);
-    this.addFloatText(this.squad.x, this.squad.y, 85, '⚡ OVERDRIVE SURGE! ⚡', '#ffd23f', 26);
+    this.addFloatText(this.squad.x, this.squad.y, 85, 'OVERDRIVE', '#ffd23f', 26);
   }
 
   recruit() {
+    if (this.run.rules.has('alone')) return;
     const cost = this.getRecruitCost();
     if (this.coins < cost || this.state !== 'playing') return;
     this.coins -= cost;
@@ -733,10 +840,14 @@ export class Game {
   }
 
   addXp(rawAmount) {
-    this.xp += rawAmount * this.stats.xpMult;
+    // Bound progression by kills in extreme sectors: a single huge coin
+    // multiplier must not allocate millions of queued level-ups.
+    if(this.run.levelsThisWave>=5)return;
+    this.xp += Math.min(this.xpNext*.12,rawAmount*this.stats.xpMult*(this.level===1?2.6:this.level<8?1.55:1));
     while (this.xp >= this.xpNext) {
       this.xp -= this.xpNext;
       this.level++;
+      this.run.levelsThisWave=(this.run.levelsThisWave||0)+1;
       this.xpNext = Math.floor(55 * Math.pow(this.level, 1.55));
       this.squad.add(1);
       this.audio.levelUp();
@@ -766,7 +877,8 @@ export class Game {
           this.audio.overdriveReady();
         }
       } else {
-        this.powers[pw.id] = pw.dur;
+        const prior=this.powers[pw.id];
+        this.powers[pw.id] = prior>0 ? Math.min(pw.dur,prior+pw.dur*.29) : pw.dur;
       }
     }
   }
@@ -776,26 +888,15 @@ export class Game {
     if (this.autoDraft) {
       while (this.pendingDrafts > 0) {
         this.pendingDrafts--;
-        const avail = LEVEL_PERKS.filter((p) => (this.perkLevels[p.id] || 0) < p.max);
-        if (avail.length === 0) break;
-        const chosen = pick(avail);
-        this._applyPerk(chosen);
+        this._applyPerk(autoPick(this, draftPool(this)));
+      }
+      if (this.state==='draft') {
+        this.state='playing';
+        this.ui.hideDraft();
       }
       return;
     }
-
-    const avail = LEVEL_PERKS.filter((p) => (this.perkLevels[p.id] || 0) < p.max);
-    if (avail.length === 0) {
-      this.pendingDrafts = 0;
-      return;
-    }
-    const count = Math.min(avail.length, 3 + (this.save.asc.asc_perks || 0));
-    const pool = [...avail];
-    this.draftChoices = [];
-    for (let i = 0; i < count; i++) {
-      const idx = (Math.random() * pool.length) | 0;
-      this.draftChoices.push(pool.splice(idx, 1)[0]);
-    }
+    this.draftChoices = draftPool(this);
     this.state = 'draft';
     this.ui.showDraft(this.draftChoices, this.perkLevels);
   }
@@ -832,60 +933,102 @@ export class Game {
       if (this.duos.has(syn.id)) continue;
       if ((this.perkLevels[syn.req[0]] || 0) >= 2 && (this.perkLevels[syn.req[1]] || 0) >= 2) {
         this.duos.add(syn.id);
+        this.run.duos=this.duos.size;
+        this.save.archive.duos[syn.id]=true;
+        this.writeSave();
         this.audio.achievement();
         this.addFloatText(this.squad.x, this.squad.y, 115, `★ SYNERGY: ${syn.name.toUpperCase()}! ★`, '#ffe37a', 22);
         this.spawnRing(this.squad.x, this.squad.y, 150, [1.0, 0.85, 0.25], 0.55);
-        this.ui.toast('DUO SYNERGY UNLOCKED', `${syn.icon} ${syn.name}`, syn.desc);
+        this.ui.toast('DUO SYNERGY UNLOCKED', syn.name, syn.desc);
       }
     }
   }
 
+  fireBonus() {
+    return (this.overdrive>0 ? 1.6*this.perks.odMult : 1) *
+      (this.freshArsenal>0 ? 1.3 : 1) * (this.quickdraw>0 ? 1.5 : 1);
+  }
+
   fireVolley() {
     const w = WEAPON_MAP[this.weaponId];
-    const rar = RARITIES[this.weaponRar];
+    const t = this.trigger?.id === w.id ? this.trigger : resetWeapon(this);
     const prof = computeWeaponProfile(w, this.stats);
+    const timing = cadence(this, w, prof);
+    const { cycle, count, gap, frequency, effective } = timing;
+    this.squad.fireCd = clamp(this.squad.fireCd, -.033, 0) + cycle;
+    t.cycle = cycle;
+    t.power = timing.power;
+    t.gap = gap;
+    t.pending.length = 0;
+    const proc = t.proc >= 1;
+    if (proc) {
+      this.volleyCount++;
+      t.proc -= 1;
+    }
+    // Frequent Prism damage ticks do not grant extra perk activations.
+    t.proc += Math.min(1, effective / frequency);
+    this.audio.shoot(w.id, { cycle, gap, mod:timing.mod, pan: panAt(this.squad.x), spin: t.spin, focus: t.focus, od: this.overdrive > 0 });
+    const shot = { w, prof, timing, proc, serial: this.volleyCount };
+    if (w.id === 'laser') {
+      for (let i = this.beams.length-1; i>=0; i--) {
+        if (this.beams[i].kind === 'laser') this.beams.splice(i, 1);
+      }
+    }
+    this._emitVolley(shot, 0);
+    for (let part = 1; part < count; part++) t.pending.push({ shot, part, due: gap });
+  }
+
+  _emitVolley({ w, prof, timing, proc, serial }, part) {
+    const rar = RARITIES[this.weaponRar];
     const mkMult = mkScale(this.weaponMk);
-    const epicRof = this.weaponRar >= 3 ? 1.2 : 1.0;
-
-    const rawRate = w.rate * prof.effRof * epicRof * (this.powers.rapid > 0 ? 2 : 1) * (this.overdrive > 0 ? 2.2 : 1);
-    const effRate = Math.min(rawRate, w.rate * 5.0);
-    // Fire rate past the cap converts to damage at a square-root rate
-    const rateBonus = Math.sqrt(Math.max(1, rawRate / (w.rate * 5.0)));
-    const odDmg = (this.overdrive > 0 ? 1.6 * this.perks.odMult : 1) * (this.freshArsenal > 0 ? 1.3 : 1);
-
-    this.squad.fireCd = 1 / Math.max(0.2, effRate);
-    this.volleyCount++;
-    this.audio.shoot(this.weaponId);
-
+    const t = this.trigger;
+    t.part = part;
+    t.pulse = Math.min(.155, timing.cycle * .8);
+    const mod=timing.mod, tuning=mod?.id;
+    const boosted = w.id === 'rifle' && part >= (tuning==='double'?1:2);
+    const portion = w.id === 'rifle' ? mod?.parts?.[part]??(boosted ? .48 : .26) : 1 / timing.count;
+    const effRate = timing.frequency * timing.count;
+    const rateBonus = timing.damageScale;
+    const odDmg = this.fireBonus();
+    const primary = part === 0 && proc;
+    const ray = w.id === 'sniper' || w.id === 'laser';
     // Each figure fires 1 + 2*multi bullets; split the flattened multi-shot damage across them
     const multiShare = multiShotStreams(this.stats.multi) / (1 + 2 * this.stats.multi);
     const dmgBase = w.dmg * rar.mult * mkMult * prof.effDmg * rateBonus * this.squad.gunMult * odDmg * multiShare;
     // Tightened spread caps so weapons NEVER fan outside the play corridor
-    const maxSpreadByWep = { rifle: 0.055, machinegun: 0.12, shotgun: 0.16, sniper: 0.025, rocket: 0.05, laser: 0.018 };
-    const effSpread = Math.min(maxSpreadByWep[this.weaponId] || 0.10, w.spread * prof.spreadMult);
-    const pellets = w.pellets + (this.weaponId === 'shotgun' && this.weaponRar >= 3 ? 2 : 0);
+    const maxSpreadByWep = { rifle: .051, machinegun: .122, shotgun: .195, sniper: .004, rocket: .048, laser: .004 };
+    const spread = w.id === 'machinegun' ? .028 + .039 * t.spin : w.id === 'shotgun' ? .195 : boosted ? .007 : w.spread;
+    const effSpread = tuning==='lance'?.014 : tuning==='quake'?.25 : tuning==='fork'?.165 :
+      Math.min(maxSpreadByWep[this.weaponId], spread * prof.spreadMult)*(tuning==='double'?.48:1);
+    const pellets = pelletCount(this,w,timing.mod);
     const pierce = w.pierce + this.perks.pierce + (this.weaponRar >= 1 ? (this.weaponId === 'sniper' || this.weaponId === 'laser' ? 2 : 1) : 0);
-    const blast = w.blast > 0 ? w.blast * this.stats.blastRadius * (this.weaponRar >= 1 ? 1.25 : 1) * (1 + (this.squad.bulletWidth - 1) * 0.14) : 0;
+    const blast = w.blast > 0 ? (tuning==='nova'?102:w.blast) * (mod?.radius||1) * this.stats.blastRadius * (this.weaponRar >= 1 ? 1.25 : 1) * (1 + (this.squad.bulletWidth - 1) * 0.14) : 0;
 
-    // Limit total gun stream origins so huge armies stay silky 60 FPS
-    const figs = this.squad.figures;
-    const step = Math.max(1, Math.floor(figs.length / 24));
-    const extraAngles = this.stats.multi;
+    // Sample the full volley across the formation. Each tracer carries its
+    // share of total damage. Merging ten figures no longer turns a full firing
+    // line into a single projectile, and late builds can't saturate the pool.
+    const figs=this.squad.figures;
+    if(!figs.length)return;
+    const extraAngles=this.stats.multi;
+    const slots=pellets*(extraAngles*2+1);
+    // A late-game salvo can otherwise create hundreds of nearly identical
+    // lane-wide blasts. Keep the spread and carry all the streams' damage.
+    const limit = w.id==='rocket' ? 9 : w.id==='shotgun' && this.weaponRar>=5 ? 32 : 68;
+    const budget = tuning==='fork' ? 9 : ray ? 7 : Math.min(limit,Math.max(12,Math.floor(422/(effRate*w.life*1.45))));
+    const origins = Math.min(tuning==='fork' ? 3 : ray ? 4 : w.id === 'rocket' ? 9 : 22, budget, Math.max(figs.length,Math.min(10,this.squad.count)));
+    const perOrigin=tuning==='fork'?3:Math.min(slots,Math.floor(budget/origins));
+    const weight=slots*Math.min(MAX_GUNS,figs.length)/(origins*perOrigin);
     const lane = this.squad.x < DIVIDER_X ? 'left' : 'right';
     const laneMinX = lane === 'left' ? 22 : DIVIDER_X + DIVIDER_HALF_W + 4;
     const laneMaxX = lane === 'left' ? DIVIDER_X - DIVIDER_HALF_W - 4 : W - 22;
 
-    // Blend weapon signature color (70%) + rarity color (30%) so every weapon reads distinctly
-    const bulletRgb = this.overdrive > 0
-      ? [1.0, 0.88, 0.32]
-      : [
-          w.rgb[0] * 0.7 + rar.rgb[0] * 0.3,
-          w.rgb[1] * 0.7 + rar.rgb[1] * 0.3,
-          w.rgb[2] * 0.7 + rar.rgb[2] * 0.3,
-        ];
+    // Keep the weapon hue through Overdrive. Rarity and charge raise its
+    // intensity without turning the entire squad's fire the same colour.
+    const intensity = (this.overdrive > 0 ? 1.28 : 1) * (boosted ? 1.34 : 1);
+    const bulletRgb = w.rgb.map((c, i) => (c * .9 + rar.rgb[i] * .1) * intensity);
 
     // Homing micro-missile perk
-    if (this.perks.homing > 0 && this.volleyCount % Math.max(2, 6 - this.perks.homing) === 0) {
+    if (primary && this.perks.homing > 0 && serial % Math.max(2, 6 - this.perks.homing) === 0) {
       const mDmg = dmgBase * (1.8 + this.perks.homing * 0.6);
       this.audio.missileLaunch();
       for (let side = -1; side <= 1; side += 2) {
@@ -898,15 +1041,24 @@ export class Game {
       }
     }
 
-    // Per-weapon tactile screen shake once per volley
-    if (this.weaponId === 'shotgun') this.addShake(1.8);
-    else if (this.weaponId === 'sniper') this.addShake(2.8);
-    else if (this.weaponId === 'rocket') this.addShake(1.6);
-    else if (this.weaponId === 'machinegun') this.addShake(0.45);
+    recoil(this,timing,boosted,part);
 
-    const bRail = this.weaponId === 'sniper' && this.weaponRar >= 3;
+    const ghost = this.run.kit==='sniper' && serial%4===0;
+    const bRail = ghost || (this.weaponId === 'sniper' && this.weaponRar >= 3);
+    if(primary && this.perkLevels.tempest && serial%5===0 && lane==='left'){
+      const x=this.squad.x;
+      this.beams.push({x,y:this.squad.y,dx:0,dy:-1,len:1680,width:23,rgb:[.13,.68,1],coreRgb:[.85,1,1],life:.28,maxLife:.28,rings:7});
+      const hit=this.estimateDps()*.42;
+      for(let i=this.enemies.length-1;i>=0;i--){
+        const e=this.enemies[i];
+        if(e && e.y<this.squad.y && Math.abs(e.x-x)<35+e.radius)this._damageEnemy(e,hit,1,true);
+      }
+      if(this.boss && Math.abs(this.boss.x-x)<100)this.boss.takeDamage(hit*this.stats.bossDmg,this);
+    }
+    if (w.id !== 'laser' || primary) this.renderer.flash?.(this.squad.x,this.squad.y-40,bulletRgb,
+      w.id === 'shotgun' || w.id === 'sniper' ? 2.4 : boosted ? 1.75 : .8);
     const bRicochet = this.perks.ricochet
-      + (this.weaponId === 'shotgun' ? 1 : 0)
+      + (this.weaponId === 'shotgun' && tuning!=='lance' ? 1 : 0)
       + (this.weaponId === 'rifle' && this.weaponRar >= 3 ? (this.weaponRar >= 4 ? 2 : 1) : 0)
       + (this.weaponId === 'laser' && this.weaponRar >= 4 ? 1 : 0);
     const bCryo = this.weaponId === 'machinegun' && this.weaponRar >= 3;
@@ -914,8 +1066,7 @@ export class Game {
     const bShred = this.weaponId === 'machinegun' && this.weaponRar >= 4;
     const bCluster = this.weaponId === 'rocket' && this.weaponRar >= 3;
     const bThermo = this.weaponId === 'rocket' && this.weaponRar >= 5;
-    const bChain = this.perks.chain
-      + (this.weaponId === 'laser' && this.weaponRar >= 3 ? (this.weaponRar >= 5 ? 3 : 1) : 0)
+    const bChain = (this.weaponId === 'laser' && this.weaponRar >= 3 ? (this.weaponRar >= 5 ? 3 : 1) : 0)
       + (this.weaponId === 'rifle' && this.weaponRar >= 4 ? 1 : 0)
       + (this.weaponId === 'sniper' && this.weaponRar >= 4 ? 2 : 0);
     const bSingularity = this.weaponId === 'rifle' && this.weaponRar >= 5;
@@ -923,7 +1074,9 @@ export class Game {
       || (this.weaponId === 'rocket' && this.weaponRar >= 4)
       || (this.weaponId === 'laser' && this.weaponRar >= 5);
     const bKb = this.weaponId === 'shotgun' ? (this.weaponRar >= 3 ? 3.5 : 2.2) : 1;
-    const bPierce = bRail ? 999 : pierce;
+    const bonusPierce = tuning==='lance'?2:tuning==='snap'?-2:tuning==='furnace'&&t.spin>=.99?1:
+      Number(boosted && tuning!=='double');
+    const bPierce = bRail ? 999 : pierce + bonusPierce;
     const bBlast = (this.weaponId === 'shotgun' && this.weaponRar >= 5)
       ? 44 * this.stats.blastRadius
       : (this.weaponId === 'sniper' && this.weaponRar >= 5)
@@ -932,100 +1085,105 @@ export class Game {
 
     // Weapon-specific barrel kickback & tight parallel multi-barrel fan caps
     const recoilMap = { sniper: 1.0, shotgun: 0.9, rocket: 0.85, rifle: 0.35, machinegun: 0.25, laser: 0.12 };
-    const kickAmt = recoilMap[this.weaponId] || 0.3;
+    const kickAmt = boosted ? .545 : Math.min(1,recoilMap[this.weaponId]/(mod?.pitch||1));
     const maxFanMap = { sniper: 0.025, laser: 0.028, rifle: 0.055, rocket: 0.065, machinegun: 0.085, shotgun: 0.10 };
     const maxFan = maxFanMap[this.weaponId] || 0.06;
     const latStep = this.weaponId === 'sniper' || this.weaponId === 'rocket' ? 8 : 6;
 
     // Lane-clamped forward aim point so outer troopers fire cleanly down-corridor
     const aimX = this.aim.y <= DIVIDER_Y_MAX ? clamp(this.aim.x, laneMinX + 8, laneMaxX - 8) : this.aim.x;
-    const aimY = Math.min(this.aim.y, this.squad.y - 120);
+    const aimY = this.aim.y;
 
     let vfxCount = 0;
-    const maxVfx = 10;
-
-    for (let i = 0; i < figs.length; i += step) {
-      const f = figs[i];
-      f.recoil = Math.min(1.0, (f.recoil || 0) + kickAmt);
-      const ox = clamp(this.squad.x + f.ox, laneMinX, laneMaxX);
-      const oy = this.squad.y + f.oy - 12;
-      const baseAng = Math.atan2(aimY - oy, aimX - ox);
-      const fdx = Math.cos(baseAng);
-      const fdy = Math.sin(baseAng);
-      const perpX = -fdy;
-      const perpY = fdx;
-      const tipX = clamp(ox + fdx * 16, laneMinX, laneMaxX);
-      const tipY = oy + fdy * 16;
+    const maxVfx = 7;
+    const moving = Math.hypot(this.squad.vx, this.squad.vy) > 15;
+    for (let i = 0; i < origins; i++) {
+      const fi = Math.floor(i * figs.length / origins);
+      const f = figs[fi];
+      const offset = figs.length < origins ? ((i + .5) / origins - .5) * 32 : 0;
+      const pose = emitter(this, f, fi, moving);
+      f.recoil = Math.min(1, Math.max(f.recoil || 0, kickAmt));
+      const ox = clamp(pose.handX + offset, laneMinX, laneMaxX);
+      const oy = pose.handY;
+      const tipX = clamp(pose.tipX + offset, laneMinX, laneMaxX);
+      const tipY = pose.tipY;
+      const baseAng = Math.atan2(aimY - tipY, aimX - tipX);
+      const fdx = Math.cos(baseAng), fdy = Math.sin(baseAng);
+      const perpX = -fdy, perpY = fdx;
 
       // Emit matching per-weapon muzzle / beam VFX aligned to barrel tip
       if (vfxCount < maxVfx) {
         vfxCount++;
         if (this.weaponId === 'rifle') {
-          this.spawnGlowParticle(tipX, tipY, 20, 14, [0.25, 0.96, 1.0], 0.06);
+          this.spawnGlowParticle(tipX, tipY, pose.h, boosted ? 21 : 13, bulletRgb, .066);
         } else if (this.weaponId === 'machinegun') {
           const jit = ((this.volleyCount + i) & 1) ? 4 : -4;
           this.spawnGlowParticle(tipX + perpX * jit, tipY + perpY * jit, 20, 13, [1.0, 0.86, 0.28], 0.05);
-          if (Math.random() < 0.25) this.spawnSpark(ox + perpX * 8, oy + perpY * 8, 18, [1.0, 0.85, 0.3], 0.55);
+          if (this.fx() < 0.25) this.spawnSpark(ox + perpX * 8, oy + perpY * 8, 18, [1.0, 0.85, 0.3], 0.55);
         } else if (this.weaponId === 'shotgun') {
           this.beams.push({ x: tipX, y: tipY, dx: fdx, dy: fdy, len: 48, width: 15, rgb: [1.0, 0.52, 0.14], coreRgb: [1.0, 0.92, 0.6], life: 0.08, maxLife: 0.08, rings: 0 });
         } else if (this.weaponId === 'sniper') {
-          this.beams.push({ x: tipX, y: tipY, dx: fdx, dy: fdy, len: 820, width: 8.5 * rar.width, rgb: [0.78, 0.34, 1.0], coreRgb: [1.0, 0.96, 1.0], life: 0.20, maxLife: 0.20, rings: 3 });
+          this.spawnGlowParticle(tipX, tipY, pose.h, 23, bulletRgb, .15);
         } else if (this.weaponId === 'rocket') {
           this.spawnGlowParticle(tipX, tipY, 22, 18, [1.0, 0.45, 0.18], 0.10);
           this.spawnSpark(ox - fdx * 10, oy - fdy * 10, 18, [1.0, 0.65, 0.22], 0.7);
         } else if (this.weaponId === 'laser') {
-          this.spawnGlowParticle(tipX, tipY, 20, 15, [0.24, 1.0, 0.6], 0.07);
-          this.beams.push({ x: tipX, y: tipY, dx: fdx, dy: fdy, len: 110, width: 5.5, rgb: [0.24, 1.0, 0.6], coreRgb: [0.96, 1.0, 0.98], life: 0.08, maxLife: 0.08, rings: 0 });
+          this.spawnGlowParticle(tipX, tipY, pose.h, 12 + t.focus * 6, bulletRgb, .094);
         }
       }
 
-      for (let m = -extraAngles; m <= extraAngles; m++) {
+      for (let j=0;j<perOrigin;j++) {
+        const stratum=(i*7+serial*5+part*3)%17;
+        const sample=Math.floor((j+(stratum+.5)/17)*slots/perOrigin);
+        const m=Math.floor(sample/pellets)-extraAngles;
+        const p=tuning==='fork'?j:sample%pellets;
         // Parallel lateral barrel offset + soft-capped micro-fan (never sprays out of bounds)
         const normM = extraAngles > 0 ? m / extraAngles : 0;
         const angOff = normM * Math.min(maxFan, extraAngles * 0.018);
         const mx = clamp(tipX + perpX * m * latStep, laneMinX + 2, laneMaxX - 2);
         const my = tipY + perpY * m * latStep;
 
-        for (let p = 0; p < pellets; p++) {
-          if (this.bullets.length >= MAX_BULLETS) return;
-          // Stratified evenly-spaced cone for shotgun flechettes; tight random jitter for others
-          let spreadOff;
-          if (pellets > 1) {
-            const frac = (p / (pellets - 1)) * 2 - 1;
-            spreadOff = frac * effSpread + rand(-0.014, 0.014);
-          } else {
-            spreadOff = rand(-effSpread, effSpread);
-          }
-          const a = baseAng + angOff + spreadOff;
-          const spd = w.speed * this.stats.projSpeed * rand(0.96, 1.04);
-          this._spawnBullet(
-            mx, my,
-            Math.cos(a) * spd, Math.sin(a) * spd,
-            dmgBase * (step > 1 ? step : 1),
-            w.life * 1.45,
-            bPierce,
-            bBlast,
-            bulletRgb,
-            rar.width * this.squad.bulletWidth,
-            rar.len,
-            {
-              lane,
-              weaponId: this.weaponId,
-              rail: bRail,
-              ricochet: bRicochet,
-              cryo: bCryo,
-              absZero: bAbsZero,
-              shred: bShred,
-              cluster: bCluster,
-              thermo: bThermo,
-              chain: bChain,
-              singularity: bSingularity,
-              burn: bBurn,
-              kb: bKb,
-              arcSide: this.weaponId === 'rocket' ? (m !== 0 ? Math.sign(m) : (((this.volleyCount + i) & 1) ? 1 : -1)) : 0,
-            }
-          );
+        if (this.bullets.length >= MAX_BULLETS) return;
+        // Stratified evenly-spaced cone for shotgun flechettes; tight random jitter for others
+        let spreadOff;
+        if (pellets > 1) {
+          const frac = (p / (pellets - 1)) * 2 - 1;
+          spreadOff = frac * effSpread + (tuning==='fork'?0:this.roll(-0.014, 0.014));
+        } else {
+          spreadOff = this.roll(-effSpread, effSpread);
         }
+        const a = baseAng + angOff + spreadOff;
+        const spd = w.speed * (mod?.speed||1) * Math.min(2.6,this.stats.projSpeed) * this.roll(0.96, 1.04);
+        this._spawnBullet(
+          mx, my,
+          Math.cos(a) * spd, Math.sin(a) * spd,
+          dmgBase * weight * portion * (ghost ? 2 : 1),
+          w.life * 1.45,
+          bPierce,
+          bBlast,
+          bulletRgb,
+          rar.width * this.squad.bulletWidth * (mod?.width||1),
+          rar.len,
+          {
+            lane,
+            weaponId: this.weaponId,
+            rail: bRail,
+            ray, h: pose.h, prof, boosted, fi, tuning,
+            main: j === Math.floor(perOrigin / 2) && i < 4,
+            part, cycle: timing.cycle,
+            ricochet: bRicochet,
+            cryo: bCryo,
+            absZero: bAbsZero,
+            shred: bShred,
+            cluster: bCluster,
+            thermo: bThermo,
+            chain: bChain,
+            singularity: bSingularity,
+            burn: bBurn,
+            kb: bKb,
+            arcSide: this.weaponId === 'rocket' ? (m !== 0 ? Math.sign(m) : (((serial + part + i) & 1) ? 1 : -1)) : 0,
+          }
+        );
       }
     }
   }
@@ -1035,8 +1193,11 @@ export class Game {
     this.bullets.push({
       x, y, vx, vy, dmg, life, pierce, blast, rgb, width, len,
       lane: flags.lane || (x < DIVIDER_X ? 'left' : 'right'),
-      weaponId: flags.weaponId || this.weaponId,
+      weaponId: flags.weaponId || this.weaponId, tuning: flags.tuning,
       rail: !!flags.rail,
+      ray: !!flags.ray, h: flags.h || 20, prof: flags.prof, fi: flags.fi || 0,
+      boosted: !!flags.boosted, main: flags.main, cycle: flags.cycle || .16,
+      originX: x, originY: y,
       ricochet: flags.ricochet || 0,
       cryo: !!flags.cryo,
       absZero: !!flags.absZero,
@@ -1055,10 +1216,13 @@ export class Game {
   }
 
   explode(x, y, radius, dmg, rgb = [1.0, 0.45, 0.15], isMini = false, exclude = null) {
+    this.renderer.flash?.(x,y,rgb,isMini?1.6:3.4);
     this.spawnRing(x, y, radius, rgb, isMini ? 0.25 : 0.4);
     if (!isMini) {
-      this.audio.explode(radius > 95);
-      this.addShake(radius > 100 ? 9 : 4.5);
+      this.audio.explode(radius > 95, panAt(x), depthAt(this,y));
+      // Distant detonations rumble less. Repeated salvos should not shake
+      // the entire field as much as an explosion near the player.
+      this.addShake((radius>100?6:3.5)*(1-.76*depthAt(this,y)));
     }
     const cnt = isMini ? 4 : 10;
     for (let i = 0; i < cnt; i++) this.spawnSpark(x, y, 14, rgb, isMini ? 0.8 : 1.4);
@@ -1066,15 +1230,28 @@ export class Game {
     if (dmg <= 0) return;
     const r2 = radius * radius;
     const blastLeft = x < DIVIDER_X;
+    const power = dmg*this.stats.blastMult;
+    const elitePower=power*this.stats.bossDmg;
+    const burn=this.perks.burn;
+    const burnCap=6+burn*3;
+    const burnScale=.14*burn;
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       if (i >= this.enemies.length) i = this.enemies.length - 1;
       const e = this.enemies[i];
-      if (!e || e === exclude) continue;
+      if (!e || e === exclude || e.entering || dist2(x,y,e.x,e.y)>r2) continue;
       if (y <= DIVIDER_Y_MAX && e.y <= DIVIDER_Y_MAX && (e.x < DIVIDER_X) !== blastLeft) continue;
-      if (dist2(x, y, e.x, e.y) <= r2) {
-        const mult = e.elite ? this.stats.bossDmg : 1;
-        this._damageEnemy(e, dmg * this.stats.blastMult * mult, 0, true);
-      }
+      const hit = e.elite ? elitePower : power;
+      // Secondary splash cannot crit or proc chains. Once the label pool
+      // fills, surviving grunts only need the hit flash and stacked burn.
+      if (e.hp>hit && !e.def.colossus && !this.range && (this.hideNumbers || this.floatTexts.length>=9)) {
+        e.hp-=hit;
+        e.flash=.09;
+        if(burn>0){
+          e.burn=2.6;
+          e.burnStacks=Math.min(burnCap,(e.burnStacks||0)+1);
+          e.burnDmg=Math.min(1e120,e.burnDmg+hit*burnScale);
+        }
+      } else this._damageEnemy(e,hit,0,true);
     }
     if (this.boss && this.boss !== exclude && !(y <= DIVIDER_Y_MAX && !blastLeft)) {
       if (dist2(x, y, this.boss.x, this.boss.y) <= (radius + this.boss.radius) ** 2) {
@@ -1083,14 +1260,20 @@ export class Game {
     }
   }
 
-  _damageEnemy(e, rawDmg, critLv = 0, noRecurse = false) {
-    if (e.hp <= 0) return;
+  _damageEnemy(e, rawDmg, critLv = 0, noRecurse = false, arcs = null) {
+    if (e.hp <= 0 || e.entering) return;
+    if(this.run.kit==='rocket' && !noRecurse && this.run.fireTrail<=0){
+      this.run.fireTrail=.38;
+      for(let j=0;j<3;j++)this.delayedBlasts.push({
+        delay:.19+j*.14, x:e.x, y:e.y-j*63, radius:74, dmg:rawDmg*.62,
+        rgb:[1,.24,.04], exclude:null,
+      });
+    }
 
-    // Portal Rift Shield: every enemy takes 92% less damage while emerging from the portal
-    if (e.y < -820) rawDmg *= 0.08;
-    // Siege Colossus Armor-Break vulnerability (+25% dmg taken per broken stage!)
-    else if (e.def.colossus && (e.breakStage || 0) > 0) rawDmg *= 1 + e.breakStage * 0.25;
+    // Each shattered layer exposes more of the Colossus core.
+    if (e.def.colossus && (e.breakStage || 0) > 0) rawDmg *= 1 + e.breakStage * 0.25;
 
+    if (this.range) this.range.damage += Math.min(e.hp, rawDmg);
     e.hp -= rawDmg;
     e.flash = 0.09;
 
@@ -1104,8 +1287,6 @@ export class Game {
         e.salvoPause = 0;
         e.salvoShots = 0;
         e.stunTimer = 1.25;
-        const labels = ['', 'ARMOUR CRACKED! (+25% DMG)', 'PAULDRON SHATTERED! (+50% DMG)', 'CORE EXPOSED! (+75% DMG)', 'CRITICAL MELTDOWN! (2× DMG)'];
-        this.addFloatText(e.x, e.y, e.scaleY + 26, labels[newStage], '#ff9d2e', 20);
         this.addShake(5.5);
         if (this.audio.armorBreak) this.audio.armorBreak(newStage);
         else this.audio.explode(false);
@@ -1114,19 +1295,19 @@ export class Game {
         this.spawnDebris(e.x, e.y, e.scaleY * (0.35 + newStage * 0.14), [0.18, 0.17, 0.22], 5, 1.25);
         this.spawnDebris(e.x, e.y, e.scaleY * (0.45 + newStage * 0.12), [0.98, 0.80, 0.28], 3, 1.05);
         this.spawnDebris(e.x, e.y, e.scaleY * 0.62, [1.0, 0.36, 0.10], 3, 0.9);
-      } else if (e.y >= -820 && Math.random() < 0.12) {
+      } else if (e.y >= -820 && this.fx() < 0.12) {
         // Occasional smaller armor flakes chipped off under heavy fire
-        const col = Math.random() < 0.35 ? [0.98, 0.80, 0.28] : [0.22, 0.20, 0.26];
-        this.spawnDebris(e.x, e.y, rand(40, e.scaleY * 0.85), col, 1, 0.65);
+        const col = this.fx() < 0.35 ? [0.98, 0.80, 0.28] : [0.22, 0.20, 0.26];
+        this.spawnDebris(e.x, e.y, this.fx(40, e.scaleY * 0.85), col, 1, 0.65);
       }
     }
 
     // Floating damage text (sampled when super busy so screen stays readable)
-    if (critLv >= 1 || this.floatTexts.length < 48 || Math.random() < 0.22) {
+    if (!this.hideNumbers && (this.floatTexts.length<9 || (this.floatTexts.length<17 && critLv>=1))) {
       const col = critLv >= 2 ? '#ff38b8' : critLv === 1 ? '#ffd23f' : '#d8f3ff';
       const sz = critLv >= 2 ? 20 : critLv === 1 ? 16 : 12;
       const tag = critLv >= 2 ? `!! ${fmtNum(rawDmg)}` : critLv === 1 ? `! ${fmtNum(rawDmg)}` : fmtNum(rawDmg);
-      this.addFloatText(e.x + rand(-10, 10), e.y, e.scaleY + 12, tag, col, sz);
+      this.addFloatText(e.x + this.fx(-10, 10), e.y, e.scaleY + 12, tag, col, sz);
     }
 
     // True stacking burn (Plasma Burn perk + Dragon Breath / Napalm Core / Gamma Overload weapon perks)
@@ -1137,17 +1318,17 @@ export class Game {
     }
 
     // Blood Frenzy Duo Synergy: Hyper-Crits have a 15% chance to instantly recruit +1 Trooper
-    if (critLv >= 2 && this.duos.has('blood_frenzy') && Math.random() < 0.15) {
+    if (critLv >= 2 && this.duos.has('blood_frenzy') && this.roll() < 0.15) {
       this.squad.add(1);
     }
 
-    if (this.perks.vortex > 0 && critLv >= 1 && Math.random() < 0.18 && this.vortexes.length < 5) {
+    if (this.perks.vortex > 0 && critLv >= 1 && this.roll() < 0.18 && this.vortexes.length < 5) {
       this.vortexes.push({ x: e.x, y: e.y, life: 1.6, r: 120 + this.perks.vortex * 20 });
       this.audio.vortex();
     }
 
-    if (!noRecurse && this.perks.chain > 0 && Math.random() < 0.38) {
-      this._chainLightning(e, rawDmg * (0.35 + this.perks.chain * 0.14), 2 + this.perks.chain);
+    if (!noRecurse && this.perks.chain > 0 && this.roll() < 0.38) {
+      this._arcContact(arcs, e, rawDmg*(.35+this.perks.chain*.14), 2+this.perks.chain);
     }
 
     if (e.hp <= 0) {
@@ -1155,31 +1336,62 @@ export class Game {
     }
   }
 
+  // Keep every primary rail hit and proc roll, even on an infinite rail.
+  // Nearby procs share a discharge, so a packed column cannot initiate
+  // thousands of independent nearest-neighbour searches on one frame.
+  _arcContact(group,source,damage,jumps) {
+    if(!group){this._chainLightning(source,damage,jumps);return;}
+    group.power+=damage;
+    group.source=source;
+    group.jumps=jumps;
+    if(++group.n>=group.stride)this._flushArc(group);
+  }
+
+  _flushArc(group) {
+    if(!group?.n)return;
+    this._chainLightning(group.source,group.power,group.jumps);
+    group.power=group.n=0;
+  }
+
   _chainLightning(src, dmg, jumps) {
     let cur = src;
     let zapped = false;
-    const hit = new Set([src]);
+    // Search outward from the contact cell. Almost every jump ends in the
+    // first two rings. The extra margin accounts for movement since grid build.
+    const arc=++this.arcId;
+    src.arc=arc;
     for (let j = 0; j < jumps; j++) {
-      let best = null, bestD2 = 160 * 160;
-      const from = cur;
-      this._queryGridRadius(from.x, from.y, 160, (other) => {
-        if (other.hp <= 0 || hit.has(other)) return;
-        const d2 = dist2(from.x, from.y, other.x, other.y);
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          best = other;
+      let best=null, bestD2=160*160;
+      const x=cur.x, y=cur.y;
+      const cx=Math.floor(x/CELL),cy=Math.floor(y/CELL);
+      const fx=x-cx*CELL, fy=y-cy*CELL;
+      const inset=Math.min(fx,fy,CELL-fx,CELL-fy)-22;
+      for(let ring=0;ring<=3;ring++) {
+        for(let ox=-ring;ox<=ring;ox++) {
+          const step=Math.abs(ox)===ring?1:ring*2;
+          for(let oy=-ring;oy<=ring;oy+=step){
+            const arr=this.grid.get((cx+ox+100)*1000+cy+oy+100);
+            if(!arr)continue;
+            for(let k=0;k<arr.length;k++){
+              const e=arr[k];
+              if(e.hp<=0 || e.entering || e.arc===arc)continue;
+              const d2=dist2(x,y,e.x,e.y);
+              if(d2<bestD2){bestD2=d2;best=e;}
+            }
+          }
         }
-      });
+        const boundary=inset+CELL*ring;
+        if(boundary>0 && bestD2<boundary*boundary)break;
+      }
       if (!best) break;
-      hit.add(best);
+      best.arc=arc;
       // Render glowing lightning streak in 3D
       const dx = best.x - cur.x, dy = best.y - cur.y;
       const len = Math.hypot(dx, dy) || 1;
-      this.renderer.pushStreak(
-        (cur.x + best.x) * 0.5, (cur.y + best.y) * 0.5, 22,
-        dx / len, dy / len, 0,
-        4.5, len * 0.5, 0.3, 0.95, 1.0, 0.95
-      );
+      if(this.beams.length<105) this.beams.push({
+        x:cur.x,y:cur.y,dx:dx/len,dy:dy/len,len,width:6,
+        rgb:[.18,.71,1],coreRgb:[.84,1,1],life:.16,maxLife:.16,
+      });
       if (!zapped) { this.audio.chainZap(); zapped = true; }
       this._damageEnemy(best, dmg, 0, true);
       cur = best;
@@ -1188,17 +1400,23 @@ export class Game {
 
   killEnemy(e) {
     const idx = this.enemies.indexOf(e);
-    if (idx !== -1) this.enemies.splice(idx, 1);
+    if (idx === -1) return;
+    this.enemies.splice(idx, 1);
 
     this.kills++;
     this.combo++;
+    this.run.combo=Math.max(this.run.combo,this.combo);
+    if(this.run.kit==='machinegun' && this.kills%240===0)this.powers.shield=Math.max(1.4,this.powers.shield);
+    if(this.perkLevels.harvest && this.kills%100===0 && this.squad.count<this.squad.peak) {
+      this.squad.add(Math.min(this.squad.peak-this.squad.count,Math.ceil(this.squad.peak*.1)));
+      this.powers.shield=Math.max(1.2,this.powers.shield);
+    }
     this.comboTimer = 2.6;
     const comboBoost = this.combo >= 100 ? 1.6 : this.combo >= 50 ? 1.35 : this.combo >= 25 ? 1.15 : 1.0;
-    const wasOdReady = this.odCharge >= 100;
-    this.odCharge = Math.min(100, this.odCharge + 0.42 * this.stats.odCharge * comboBoost);
-    if (!wasOdReady && this.odCharge >= 100 && this.overdrive <= 0 && this.audio.overdriveReady) {
-      this.audio.overdriveReady();
-    }
+    // A chain reaction banks charge. Feed it to the meter over time so one
+    // blast can't refill an active Overdrive. Cells and perfect dashes bypass it.
+    if (this.overdrive<=0 && this.odCharge<100)
+      this.odPending=Math.min(100-this.odCharge, this.odPending+.34*this.stats.odCharge*comboBoost);
     this.audio.kill(this.combo);
 
     // 60fps instanced 0.16s enemy death-pop (flash white + squash-pop silhouette)
@@ -1216,6 +1434,7 @@ export class Game {
       });
     }
 
+    if (this.range) return;
     const comboMult = 1 + Math.min(5, Math.floor(this.combo / 10) * 0.45);
     this.score += Math.round(e.score * comboMult * (1 + 0.08 * this.wave));
     // Auto-collect XP immediately on kill (boosted at high kill combos!)
@@ -1227,12 +1446,12 @@ export class Game {
       this.addShake(11);
       this.audio.explode(true);
       this.spawnRing(e.x, e.y, 140, [1.0, 0.52, 0.14], 0.55);
-      this.addFloatText(e.x, e.y, 95, 'COLOSSUS FELLED!', '#ffe37a', 22);
+      this.addFloatText(e.x, e.y, 66, 'COLOSSUS DOWN', '#ffe37a', 17);
       for (let i = 0; i < 14; i++) this.spawnSpark(e.x, e.y, 24, [1.0, 0.62, 0.18], 1.5);
       this.spawnDebris(e.x, e.y, e.scaleY * 0.55, [0.18, 0.17, 0.22], 8, 1.45);
       this.spawnDebris(e.x, e.y, e.scaleY * 0.72, [0.98, 0.80, 0.28], 5, 1.25);
       this.spawnDebris(e.x, e.y, e.scaleY * 0.60, [1.0, 0.36, 0.10], 5, 1.1);
-      this.pickups.push(new Pickup(e.x, e.y, 'power', 1, (Math.random() * POWERUPS.length) | 0));
+      if (!this.run.rules.has('dark')) this.pickups.push(new Pickup(e.x, e.y, 'power', 1, (this.run.lootRandom() * POWERUPS.length) | 0));
     } else {
       for (let i = 0; i < 4; i++) this.spawnSpark(e.x, e.y, 14, e.def.color, 1.0);
     }
@@ -1240,7 +1459,7 @@ export class Game {
     // Splitter spawns 3 mini-stalkers
     if (e.def.splits && this.enemies.length < MAX_LIVE_ENEMIES) {
       for (let k = -1; k <= 1; k++) {
-        const child = new Enemy('runner', clamp(e.x + k * 18, 26, W - 26), e.y, this.diff);
+        const child = new Enemy('runner', clamp(e.x + k * 18, 26, W - 26), e.y, this.diff, this.run.enemyRandom);
         child.maxHp = e.maxHp * 0.28;
         child.hp = child.maxHp;
         child.scaleX *= 0.72; child.scaleY *= 0.72; child.scaleZ *= 0.72;
@@ -1317,9 +1536,9 @@ export class Game {
         }
       }
     }
-    const pwChance = (e.elite ? 0.18 : 0.007) * this.stats.dropMult;
-    if (Math.random() < pwChance && this.pickups.length < 52) {
-      this.pickups.push(new Pickup(e.x, e.y, 'power', 1, (Math.random() * POWERUPS.length) | 0));
+    const pwChance = (e.elite ? .076 : .0033) * this.stats.dropMult;
+    if (!this.run.rules.has('dark') && this.run.lootRandom() < pwChance && this.pickups.length < 52) {
+      this.pickups.push(new Pickup(e.x, e.y, 'power', 1, (this.run.lootRandom() * POWERUPS.length) | 0));
     }
   }
 
@@ -1349,23 +1568,24 @@ export class Game {
     this.squad.add(soldierBonus);
 
     // Mega-Boss (every 25 levels) drops Ascension Cores!
-    if (b.mega) {
-      const coreGain = Math.max(1, Math.round((1 + Math.floor(this.wave / 25)) * (1 + (this.save.asc.asc_cores || 0) * 0.25)));
+    if (b.mega && !this.run.mission) {
+      const coreGain = Math.max(1, Math.round((1 + Math.floor(this.wave / 25)) * (1 + (this.save.asc.asc_cores || 0) * 0.25) * (1+this.run.heat*.1)));
       this.save.cores += coreGain;
       this.writeSave();
       this.ui.toast('ASCENSION CORE ACQUIRED', `+${coreGain} Core(s) from ${b.def.name}`, 'Spend in Ascension Tree');
     }
 
     // Immediate medal payout on boss kill
-    const medalBonus = Math.round((4 + b.num * 2) * (1 + (this.save.up.bounty || 0) * 0.15) * Math.pow(1.5, this.save.asc.asc_medals || 0));
+    const medalBonus = Math.round(heatBonus(this.run.heat) * (4 + b.num * 2) * (1 + (this.save.up.bounty || 0) * 0.15) * Math.pow(1.5, this.save.asc.asc_medals || 0));
     this.save.medals += medalBonus;
     this.writeSave();
 
-    this.pickups.push(new Pickup(b.x, b.y, 'power', 1, (Math.random() * POWERUPS.length) | 0));
-    this.addFloatText(b.x, b.y, 90, `BOSS DEFEATED! +${medalBonus} 🎖`, '#ffd23f', 24);
+    if (!this.run.rules.has('dark')) this.pickups.push(new Pickup(b.x, b.y, 'power', 1, (this.run.lootRandom() * POWERUPS.length) | 0));
+    this.addFloatText(b.x, b.y, 90, `BOSS DEFEATED  +${medalBonus} MEDALS`, '#ffd23f', 24);
   }
 
   _buildGrid() {
+    this.gridStep++;
     for (let i = 0; i < this._usedGridCells.length; i++) this._usedGridCells[i].length = 0;
     this._usedGridCells.length = 0;
     for (let i = 0; i < this.enemies.length; i++) {
@@ -1410,7 +1630,7 @@ export class Game {
   // Soft crowd separation (heavy enemies resist being shoved by the crowd). Runs for every enemy
   // every frame, so it uses its own fine grid and no per-neighbour closure: the old 64px 3x3
   // scan cost hundreds of checks per enemy once a 1,800-enemy horde packed together.
-  _separate(e, sepMult) {
+  _separate(e, sepMult, index) {
     if (e.radius > SEP_SMALL_R) {
       this._queryGrid(e.x, e.y, (other) => { this._push(e, other, sepMult); });
       return;
@@ -1421,7 +1641,15 @@ export class Game {
       for (let oy = -1; oy <= 1; oy++) {
         const arr = this.sepGrid.get((cx + ox + 100) * 1000 + (cy + oy + 100));
         if (!arr) continue;
-        for (let i = 0; i < arr.length; i++) this._push(e, arr[i], sepMult);
+        // A singularity can pack hundreds of bodies into one cell. Sample
+        // different neighbours on each step without changing collision hits.
+        if(arr.length<=28) {
+          for(let i=0;i<arr.length;i++)this._push(e,arr[i],sepMult);
+        } else {
+          const stride=arr.length/24;
+          const first=((index*37+this.gridStep*13)%67)*stride/67;
+          for(let i=0;i<24;i++)this._push(e,arr[Math.floor(first+stride*i)],sepMult);
+        }
       }
     }
     for (let i = 0; i < this._sepBig.length; i++) this._push(e, this._sepBig[i], sepMult);
@@ -1458,7 +1686,7 @@ export class Game {
     dt = Math.min(0.05, dt);
     this.time += dt;
     this.renderer.time = this.time;
-    this.renderer.chromatic = lerp(this.renderer.chromatic, 0.0012, dt * 8);
+    this.renderer.chromatic = this.reducedMotion ? 0 : lerp(this.renderer.chromatic, 0.0012, dt * 8);
     this.renderer.overdrive = lerp(this.renderer.overdrive, this.overdrive > 0 ? 1 : 0, dt * 6);
     const hasColossus = this.enemies.some((e) => e.def.colossus);
     const targetDanger = this.boss
@@ -1490,12 +1718,13 @@ export class Game {
 
     this.audio.updateMusic(dt, true, this.overdrive > 0, !!this.boss, {
       draft: false,
+      wave: this.wave, world: this.run.world,
       danger: this.dangerLevel,
       bossPhase: this.boss ? this.boss.phase : 0,
       hasColossus,
     });
 
-    this._updateDanger(dt);
+    if (!this.range) this._updateDanger(dt);
     if (this.lastStand > 0) {
       this.lastStand = Math.max(0, this.lastStand - dt);
       if (this.lastStand <= 0) {
@@ -1520,7 +1749,19 @@ export class Game {
     for (const k of Object.keys(this.powers)) {
       if (this.powers[k] > 0) this.powers[k] = Math.max(0, this.powers[k] - dt);
     }
-    if (this.overdrive > 0) this.overdrive = Math.max(0, this.overdrive - dt);
+    if (this.overdrive>0) {
+      this.overdrive=Math.max(0,this.overdrive-dt);
+      if(this.overdrive===0 && this.odCharge>=100)this.audio.overdriveReady?.();
+    } else if (this.odPending>0 && this.odCharge<100) {
+      const amount=Math.min(this.odPending,dt*(25+Math.min(12,(this.stats.odCharge-1)*2)));
+      this.odCharge=Math.min(100,this.odCharge+amount);
+      this.odPending-=amount;
+      if(this.odCharge>=100)this.audio.overdriveReady?.();
+    }
+    this.swapCd=Math.max(0,this.swapCd-dt);
+    this.drawTime=Math.max(0,this.drawTime-dt);
+    this.drawWindow=Math.max(0,this.drawWindow-dt);
+    this.quickdraw=Math.max(0,this.quickdraw-dt);
     if (this.freshArsenal > 0) this.freshArsenal = Math.max(0, this.freshArsenal - dt);
     if (this.delayedBlasts.length > 0) {
       for (let i = this.delayedBlasts.length - 1; i >= 0; i--) {
@@ -1541,17 +1782,22 @@ export class Game {
     // Input & Aiming
     const axis = input.axis();
     this.squad.update(dt, axis, this);
-    this._updateAim(input);
+    if (this.range) this.range.tick(this, dt);
+    this._updateAim(input, dt);
+    if (!this.range) tickField(this,dt);
 
     // Auto-Recruit: automatically buy squad units when affordable
     if (this.autoRecruit && this.coins >= this.getRecruitCost()) {
       this.recruit();
     }
 
-    // Squad firing
-    this.squad.fireCd -= dt;
-    if (this.squad.fireCd <= 0 && (this.enemies.length > 0 || this.boss || this.gates.length > 0 || this.barrels.length > 0)) {
-      this.fireVolley();
+    tickWeapon(this, dt);
+    if (this.range) {
+      this._buildGrid();
+      this._updateBullets(dt);
+      this._updateParticles(dt);
+      this._updateCamera();
+      return;
     }
 
     // Orbital laser drones
@@ -1563,16 +1809,21 @@ export class Game {
       if (this.cryoPulseCd <= 0) {
         this.cryoPulseCd = Math.max(1.4, 3.5 - this.perks.cryoNova * 0.35);
         this.spawnRing(this.squad.x, this.squad.y, 180, [0.38, 0.72, 1.0], 0.45);
+        const whiteout=this.perkLevels.whiteout;
+        if(whiteout)this.powers.freeze=Math.max(1.24,this.powers.freeze);
         for (const e of this.enemies) {
-          if (dist2(this.squad.x, this.squad.y, e.x, e.y) < 185 * 185) {
+          if (dist2(this.squad.x, this.squad.y, e.x, e.y) < (whiteout?960:185)**2) {
             e.slow = 2.0;
+            if(whiteout){ e.burn=2.5; e.burnDmg=Math.max(e.burnDmg,e.maxHp*.12); }
           }
         }
       }
     }
 
     // Wave Director
+    if(this.phase==='wave' && this.run.flank)tickFlank(this,dt,MAX_LIVE_ENEMIES);
     this._updateDirector(dt);
+    if (this.run.paid || this.state!=='playing') return;
 
     // Spatial Grid + Enemy Separation + Updates
     this._buildGrid();
@@ -1582,7 +1833,7 @@ export class Game {
       if (!e) continue;
       // Soft separation (heavy enemies resist being shoved by the crowd)
       const sepMult = 1 - (e.def.kbResist || 0);
-      if (sepMult > 0) this._separate(e, sepMult);
+      if (sepMult > 0) this._separate(e, sepMult, i);
       const sepMaxX = e.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - e.radius : W - 22;
       e.x = clamp(e.x, 22, sepMaxX);
       if (!e.update(dt, this)) {
@@ -1595,7 +1846,16 @@ export class Game {
     for (let i = this.vortexes.length - 1; i >= 0; i--) {
       const v = this.vortexes[i];
       v.life -= dt;
-      if (v.life <= 0) { this.vortexes.splice(i, 1); continue; }
+      if (v.life <= 0) {
+        this.vortexes.splice(i, 1);
+        if(this.perkLevels.horizon) {
+          this.explode(v.x,v.y,v.r,this.estimateDps()*.58,[.68,.17,1]);
+          for(const e of this.enemies) if (dist2(e.x,e.y,v.x,v.y)<(v.r*1.5)**2) {
+            e.x=lerp(e.x,v.x,.38);e.y=lerp(e.y,v.y,.38);
+          }
+        }
+        continue;
+      }
       for (const e of this.enemies) {
         const dx = v.x - e.x, dy = v.y - e.y;
         const d2 = dx * dx + dy * dy;
@@ -1626,8 +1886,10 @@ export class Game {
       const claimed = this.gates[i].update(dt, this);
       if (claimed) {
         this.audio.gateClaim(claimed.weapon ? claimed.rar : -1);
+        this.run.gates++;
+        if (this.run.kit==='laser') this.powers.rapid=Math.max(this.powers.rapid,3);
         this.score += 75 * this.wave;
-        this.addFloatText(this.squad.x, this.squad.y, 75, claimed.getLabel(this), '#3ff6ff', 20);
+        this.addFloatText(this.squad.x, this.squad.y, 75, claimed.claimLabel, '#3ff6ff', 20);
         this.spawnRing(this.squad.x, this.squad.y, 110, [0.25, 0.96, 1.0], 0.45);
         this.gates.splice(i, 1);
       } else if (this.gates[i].done) {
@@ -1657,6 +1919,7 @@ export class Game {
 
   // Called by Squad.takeDamage with the soldiers a hit removed
   onSquadLoss(n, source) {
+    this.run.lossesThisWave=(this.run.lossesThisWave||0)+n;
     this.lossBySource[source] = (this.lossBySource[source] || 0) + n;
     this.lossLog.push({ t: this.time, n });
     this.pendingLossText += n;
@@ -1669,21 +1932,22 @@ export class Game {
     const count = this.squad.count;
     const share = recent / Math.max(1, count + recent);
     let target = clamp(share * 4, 0, 1);
-    if (count > 0 && count < 10) target = Math.max(target, 0.35 + 0.15 * Math.sin(this.time * 7));
+    const low=count>0 && count<10 && (count<=3 || recent>0 || this.squad.peak>=12);
+    if (low) target = Math.max(target, 0.35 + 0.15 * Math.sin(this.time * 7));
     if (this.lastStand > 0) target = 1;
     this.dangerLevel = lerp(this.dangerLevel, target, Math.min(1, dt * 6));
 
     // Floating "−N" over the squad, batched so heavy hits read as one number
     this.lossTextCd -= dt;
     if (this.pendingLossText > 0 && this.lossTextCd <= 0) {
-      this.addFloatText(this.squad.x + rand(-14, 14), this.squad.y, 60, `−${fmtNum(this.pendingLossText)}`, '#ff3868', share > 0.1 ? 20 : 15);
+      this.addFloatText(this.squad.x + this.fx(-14, 14), this.squad.y, 60, `−${fmtNum(this.pendingLossText)}`, '#ff3868', share > 0.1 ? 20 : 15);
       this.pendingLossText = 0;
       this.lossTextCd = 0.3;
     }
 
     // Heartbeat when the squad is nearly gone
     this.heartbeatCd -= dt;
-    if (count > 0 && count < 10 && this.heartbeatCd <= 0) {
+    if (low && this.heartbeatCd <= 0) {
       if (this.audio.heartbeat) this.audio.heartbeat(1 - count / 10);
       this.heartbeatCd = 0.55 + count * 0.05;
     }
@@ -1720,8 +1984,30 @@ export class Game {
       .map(([src, n]) => ({ src, n, pct: Math.round((n / total) * 100) }));
   }
 
-  _updateAim(input) {
-    const useAuto = this.autoAim || input.touch.active;
+  _updateAim(input, dt = 1/60) {
+    const stick=input.aimStick;
+    if(stick?.active){
+      const dx=stick.cx-stick.ox,dy=stick.cy-stick.oy,len=Math.hypot(dx,dy);
+      if(len>7){
+        const origin=this.renderer.project(this.squad.x,this.squad.y);
+        const tgt=this.renderer.unproject(origin.x+dx*50/len,origin.y+dy*50/len);
+        const x=tgt.x-this.squad.x, y=tgt.y-this.squad.y;
+        const distance=Math.hypot(x,y)||1;
+        stick.heading={x:x/distance,y:y/distance};
+      }
+    }
+    if(stick&&!stick.active&&this.autoAim)stick.heading=null;
+    this.manualStick=!!stick?.heading;
+    if(this.manualStick){
+      const d=stick.heading;
+      // Keep the last heading when a finger lifts to tap a command.
+      const length=Math.min(620,d.x<0?(this.squad.x-18)/-d.x:d.x>0?(W-18-this.squad.x)/d.x:Infinity,
+        d.y>0?(VIEW_H-28-this.squad.y)/d.y:Infinity);
+      this.aim.x=this.squad.x+d.x*length;
+      this.aim.y=this.squad.y+d.y*length;
+      return;
+    }
+    const useAuto = this.autoAim;
     if (useAuto) {
       const inRightLane = this.squad.x >= DIVIDER_X;
       let best = null;
@@ -1742,16 +2028,24 @@ export class Game {
           }
         }
       } else {
-        best = this.boss ? { x: this.boss.x, y: this.boss.y, d2: dist2(this.squad.x, this.squad.y, this.boss.x, this.boss.y) * 0.7 } : null;
+        if (this.boss) {
+          let target = this.boss;
+          for (const p of this.boss.pylons) {
+            if (p.hp > 0 && p.y >= target.y && p.x < DIVIDER_X - DIVIDER_HALF_W) target = p;
+          }
+          best = { x:target.x, y:target.y, d2:dist2(this.squad.x,this.squad.y,target.x,target.y)*.7 };
+        }
         for (const e of this.enemies) {
-          if (e.y < SPAWN_FAR || (e.y <= DIVIDER_Y_MAX && e.x >= DIVIDER_X)) continue;
+          if (e.entering || (e.y <= DIVIDER_Y_MAX && e.x >= DIVIDER_X)) continue;
           const d2 = dist2(this.squad.x, this.squad.y, e.x, e.y);
           if (!best || d2 < best.d2) best = { x: e.x, y: e.y, d2 };
         }
       }
       if (best) {
-        this.aim.x = lerp(this.aim.x, best.x, 0.35);
-        this.aim.y = lerp(this.aim.y, best.y, 0.35);
+        const close=best.y>this.squad.y-145;
+        const track = close ? 1 : 1 - Math.exp(-dt * 34);
+        this.aim.x=lerp(this.aim.x,best.x,track);
+        this.aim.y=lerp(this.aim.y,best.y,track);
       } else {
         this.aim.x = inRightLane ? clamp(this.squad.x, 420, 590) : clamp(this.squad.x, 60, 340);
         this.aim.y = 120;
@@ -1771,8 +2065,8 @@ export class Game {
       const d = this.drones[i];
       d.ang += dt * 2.2;
       d.cd -= dt;
-      const dx = sq.x + Math.cos(d.ang + i * 0.9) * 56;
-      const dy = sq.y + Math.sin(d.ang + i * 0.9) * 34;
+      const dx = sq.x + Math.cos(d.ang) * 56;
+      const dy = sq.y + Math.sin(d.ang) * 34;
       if (d.cd <= 0) {
         let tx = 0, ty = 0, found = false;
         if (inRightLane) {
@@ -1783,10 +2077,10 @@ export class Game {
             if (gd2 < bestD2) { bestD2 = gd2; tx = gp.cx; ty = gp.y; found = true; }
           }
         } else {
-          let bestD2 = 480 * 480;
+          let bestD2 = this.perkLevels.hive ? 1850**2 : 480**2;
           if (this.boss) { bestD2 = dist2(dx, dy, this.boss.x, this.boss.y); tx = this.boss.x; ty = this.boss.y; found = true; }
           for (const e of this.enemies) {
-            if (e.y <= DIVIDER_Y_MAX && e.x >= DIVIDER_X) continue;
+            if (e.entering || (e.y <= DIVIDER_Y_MAX && e.x >= DIVIDER_X)) continue;
             const ed2 = dist2(dx, dy, e.x, e.y);
             if (ed2 < bestD2) { bestD2 = ed2; tx = e.x; ty = e.y; found = true; }
           }
@@ -1796,7 +2090,7 @@ export class Game {
           const ang = Math.atan2(ty - dy, tx - dx);
           this._spawnBullet(
             dx, dy, Math.cos(ang) * 1100, Math.sin(ang) * 1100,
-            this.estimateDps() * 0.14, 0.85, 1, 0, [0.24, 1.0, 0.6], 1.1, 1.3,
+            this.estimateDps() * 0.14 * this.dronePower/this.drones.length, this.perkLevels.hive ? 1.9 : .85, this.perkLevels.hive ? 6 : 1, 0, [0.24, 1.0, 0.6], 1.1, 1.3,
             { lane, weaponId: 'laser' }
           );
         } else {
@@ -1806,51 +2100,284 @@ export class Game {
     }
   }
 
+  _nextWave() {
+    const n=this.wave+1;
+    if(this.run.mission||n%10!==1)return this.startWave(n);
+    this.routeOptions=courses(this,n);
+    this.state='route';
+    if(this.autoDraft)return this.chooseRoute(0);
+    this.ui.showRoutes(this.routeOptions);
+    this.audio.draftOpen?.(2,true);
+  }
+
+  chooseRoute(index) {
+    if(this.state!=='route'||!this.routeOptions?.[index])return;
+    const route=this.run.route=this.routeOptions[index];
+    this.routeOptions=null;
+    this.state='playing';
+    this.startWave(route.start);
+    this.ui.syncOverlays();
+    this.audio.warp();
+  }
+
   _updateDirector(dt) {
     if (this.phase === 'wave') {
       if (this.warpRamp > 0) this.warpRamp = Math.max(0, this.warpRamp - dt);
       if (this.spawnQueue.length > 0) {
         this.spawnTimer -= dt;
         if (this.spawnTimer <= 0 && this.enemies.length < MAX_LIVE_ENEMIES) {
-          // Spawn dense 22-wide shoulder-to-shoulder phalanx rows rapidly to pack the bridge
-          const cols = Math.min(this.spawnQueue.length, 22);
-          const laneLeft = 28;
-          const laneRight = 356;
-          const stepX = cols > 1 ? (laneRight - laneLeft) / (cols - 1) : 0;
-          const rowY = SPAWN_FAR + rand(15, 50);
-          for (let i = 0; i < cols; i++) {
-            const kind = this.spawnQueue.pop();
-            const ex = laneLeft + i * stepX + rand(-5, 5);
-            const ey = rowY + rand(-8, 8);
-            this.enemies.push(new Enemy(kind, ex, ey, this.diff));
-            if (kind === 'colossus' && this.renderer.triggerPortalSurge) {
-              this.renderer.triggerPortalSurge(1.25);
-            }
-          }
-          // Rows arrive up to 4x slower right after a warp, easing to the normal rate
-          this.spawnTimer = 0.14 * (1 + 3 * this.warpRamp / WARP_RAMP_TIME);
+          this.spawnTimer = Math.max(-.05,this.spawnTimer) + spawnRow(this,MAX_LIVE_ENEMIES);
         }
       }
-
-      if (this.spawnQueue.length === 0 && this.enemies.length === 0 && !this.boss) {
+      if (!this.spawnQueue.length && !this.enemies.length && !this.boss && this.state==='playing') {
+        this.run.flank=null;
         this.phase = 'checkpoint';
+        this.phaseTimer = 2.6;
+        const complete=clearWave(this);
+        settleRoute(this);
+        if (complete) {
+          if (this.run.mission) this.finishRun(true);
+          else {
+            this.state='victory';
+            this.ui.syncOverlays();
+            this.audio.achievement();
+          }
+          return;
+        }
+        // Don't leave a successful build waiting for a distant unclaimed gate.
+        for (const gate of this.gates) gate.y=Math.max(gate.y,this.squad.y-220);
       }
     } else if (this.phase === 'checkpoint') {
-      if (this.gates.length === 0) {
+      this.phaseTimer-=dt;
+      if (!this.gates.length || this.phaseTimer<=0) {
         this.phase = 'intermission';
         this.phaseTimer = 0.7;
       }
     } else if (this.phase === 'intermission') {
       this.phaseTimer -= dt;
-      if (this.phaseTimer <= 0) {
-        this.startWave(this.wave + 1);
+      if (this.phaseTimer <= 0) this._nextWave();
+    }
+  }
+
+  _firstHit(b,ax,ay) {
+    const dx=b.x-ax,dy=b.y-ay,inv=1/(dx*dx+dy*dy||1);
+    const pad=8+b.width*2;
+    // Flying and regular units are small. The extra margin includes one
+    // simulation step between building the grid and testing an impact.
+    const span=pad+43;
+    const x0=Math.floor((Math.min(ax,b.x)-span)/CELL),x1=Math.floor((Math.max(ax,b.x)+span)/CELL);
+    const y0=Math.floor((Math.min(ay,b.y)-span)/CELL),y1=Math.floor((Math.max(ay,b.y)+span)/CELL);
+    let best=null,first=2;
+    for(let x=x0;x<=x1;x++) {
+      for(let y=y0;y<=y1;y++) {
+        const cell=this.grid.get((x+100)*1000+y+100);
+        if(!cell)continue;
+        for(let j=0;j<cell.length;j++){
+          const e=cell[j];
+          if(e.hp<=0 || e.entering || (b.lane==='right'&&e.y<=DIVIDER_Y_MAX))continue;
+          const radius=e.radius+pad;
+          const t=clamp(((e.x-ax)*dx+(e.y-ay)*dy)*inv,0,1);
+          if(t>=first||dist2(e.x,e.y,ax+t*dx,ay+t*dy)>radius*radius||b.hitIds?.has(e))continue;
+          if(t===0)return e;
+          best=e;
+          first=t;
+        }
       }
     }
+    // Large siege units can extend beyond the small-unit grid margin.
+    for(let i=0;i<this._sepBig.length;i++){
+      const e=this._sepBig[i];
+      if(e.hp<=0||e.entering||(b.lane==='right'&&e.y<=DIVIDER_Y_MAX)||b.hitIds?.has(e))continue;
+      const t=clamp(((e.x-ax)*dx+(e.y-ay)*dy)*inv,0,1);
+      if(t<first&&dist2(e.x,e.y,ax+t*dx,ay+t*dy)<=(e.radius+pad)**2) {
+        best=e;first=t;
+      }
+    }
+    return best;
+  }
+
+  _rangeBonus(b, target) {
+    if (b.weaponId !== 'shotgun' || b.tuning==='lance') return 1;
+    const d = dist2(b.originX, b.originY, target.x, target.y);
+    const quake=b.tuning==='quake';
+    return d < 255 ** 2 ? (quake?2.2:1.65) : d > 530 ** 2 ? (quake?.55:.72) : 1;
+  }
+
+  _impactGate(b, gp) {
+    const { dmg } = this._rollCrit(b.dmg, b);
+    // Gate charge rewards a sustained stream. Orbital drones share the
+    // green tracer palette but are not the squad's Prism Beam.
+    const prism=b.ray && b.weaponId==='laser';
+    const leveled = gp.slot.pump(dmg*(prism?PRISM_GATE_MULT:1), this);
+    this.spawnSpark(b.x, gp.y, 30, b.rgb, .9);
+    if (leveled) {
+      this.maxGateTier = Math.max(this.maxGateTier, gp.slot.tier || 0);
+      this.addFloatText(gp.cx, gp.y, 96, 'GATE EVOLVED', '#ffd23f', 18);
+      this.spawnRing(gp.cx, gp.y, 70, [1, .85, .25], .35);
+    }
+  }
+
+  _impactBoss(b) {
+    const boss = this.boss;
+    b.hitIds?.add(boss);
+    const { dmg: raw, critLv } = this._rollCrit(b.dmg * this.stats.bossDmg, b);
+    const match = getWeaponMatchup(b.weaponId, boss, critLv);
+    const dmg = raw * match.mult * this._rangeBonus(b, boss);
+    const dealt = boss.takeDamage(dmg, this);
+    this.audio.hit(critLv, dealt ? match.tag : 'shield_res', panAt(boss.x), depthAt(this,boss.y));
+    this.spawnSpark(b.x, b.y, 24, match.tag === 'armor_res' ? [1,.92,.62] : b.rgb, 1.18);
+    if (b.blast > 0) this._bulletBlast(b, dmg, boss);
+    if (b.pierce <= 0) return false;
+    b.pierce--;
+    return true;
+  }
+
+  // Centralise damage and perk effects so continuous beams, instant rails
+  // and moving projectiles obey the same matchup and progression rules.
+  _impactEnemy(b, hitTarget) {
+    // Explosions and ricochets originate on the target, even if most of a
+    // long frame's segment extended beyond it.
+    if(b.blast>0||(!b.pierce&&b.ricochet)){
+      b.x=hitTarget.x;b.y=hitTarget.y;
+    }
+    if (b.hitIds) b.hitIds.add(hitTarget);
+    const mult = (hitTarget.elite ? this.stats.bossDmg : 1) * (hitTarget.slow > 0 && this.perks.cryoNova > 0 ? 1.25 : 1);
+    const { dmg: rawDmg, critLv } = this._rollCrit(b.dmg * mult, b);
+    const match = getWeaponMatchup(b.weaponId, hitTarget, critLv);
+    const shredMult = b.shred && hitTarget.def.armor === 'heavy' ? 1.30 : 1.0;
+    const range = this._rangeBonus(b, hitTarget);
+    const close = range > 1;
+    const dmg = rawDmg * match.mult * shredMult * range;
+    this._damageEnemy(hitTarget,dmg,critLv,false,b.perkArcs);
+
+    // Tier 4-5 Weapon Perks: Burn (Dragon Breath/Napalm/Gamma), Singularity Bolts, Weapon Chain Arc, Absolute Zero
+    if (b.burn && hitTarget.hp > 0) {
+      hitTarget.burn = 2.8;
+      hitTarget.burnStacks = Math.min(10, (hitTarget.burnStacks || 0) + 1);
+      hitTarget.burnDmg = Math.min(1e120, (hitTarget.burnDmg || 0) + dmg * 0.22);
+    }
+    if (b.singularity && critLv >= 1 && this.roll() < 0.22 && this.vortexes.length < 5) {
+      this.vortexes.push({ x: hitTarget.x, y: hitTarget.y, life: 1.5, r: 135 });
+      this.audio.vortex();
+    }
+    if (b.chain > 0 && this.roll() < 0.40) {
+      this._arcContact(b.kitArcs,hitTarget,dmg*.45,b.chain+1);
+    }
+    if (b.absZero && hitTarget.hp <= 0 && hitTarget.slow > 0 && this.delayedBlasts.length < 48) {
+      this.delayedBlasts.push({ delay: 0.02, x: hitTarget.x, y: hitTarget.y, radius: 74, dmg: dmg * 0.85, rgb: [0.38, 0.85, 1.0], exclude: hitTarget });
+    }
+
+    this.audio.hit(critLv, close ? 'meatshot' : match.tag, panAt(hitTarget.x), depthAt(this,hitTarget.y));
+
+    // Material-aware hit sparks: gold metallic ricochet vs armor, emerald-cyan vs shields, bright shatter on crit
+    if (match.tag === 'armor_res') {
+      this.spawnSpark(hitTarget.x, hitTarget.y, 22, [1.0, 0.92, 0.62], 1.35);
+    } else if (match.tag === 'shield_melt') {
+      this.spawnSpark(hitTarget.x, hitTarget.y, 22, [0.35, 1.0, 0.82], 1.2);
+    } else {
+      this.spawnSpark(hitTarget.x, hitTarget.y, 18, critLv > 0 ? [1.0, 0.92, 0.45] : b.rgb, critLv > 0 ? 1.25 : 0.9);
+    }
+
+    if (b.cryo) hitTarget.slow = 1.4;
+    // Shotgun close-range flak staggers & interrupts Cyber-Brute charges!
+    if (close && hitTarget.kind === 'brute' && (hitTarget.chargeTimer > 0 || hitTarget.chargeTelegraph > 0)) {
+      hitTarget.chargeTimer = 0;
+      hitTarget.chargeTelegraph = 0;
+      this.addFloatText(hitTarget.x, hitTarget.y, 58, 'STAGGERED!', '#ff9d2e', 15);
+    }
+    if (b.kb > 0 && !b.ray && !(hitTarget.def.kbResist > 0.7)) {
+      const spd = Math.hypot(b.vx, b.vy) || 1;
+      hitTarget.x += (b.vx / spd) * 8 * b.kb;
+      hitTarget.y += (b.vy / spd) * 8 * b.kb;
+      const kbMaxX = hitTarget.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - hitTarget.radius : W - 22;
+      hitTarget.x = clamp(hitTarget.x, 22, kbMaxX);
+    }
+    if (b.blast > 0) this._bulletBlast(b, dmg, hitTarget);
+
+    if (b.pierce > 0) {
+      b.pierce--;
+      if (!b.rail) b.dmg *= b.weaponId === 'sniper' ? .935 : .85;
+      return true;
+    } else if (b.ricochet > 0) {
+      b.ricochet--;
+      let next = null, bestD2 = 220 * 220;
+      this._queryGridRadius(b.x, b.y, 220, (oe) => {
+        if (oe.hp <= 0 || oe.entering) return;
+        if (b.hitIds && b.hitIds.has(oe)) return;
+        if (b.lane === 'right' && oe.y <= DIVIDER_Y_MAX) return;
+        const d2 = dist2(b.x, b.y, oe.x, oe.y);
+        if (d2 < bestD2) { bestD2 = d2; next = oe; }
+      });
+      if (next) {
+        const spd = Math.hypot(b.vx, b.vy) || 800;
+        const dx = next.x - b.x, dy = next.y - b.y;
+        const d = Math.hypot(dx, dy) || 1;
+        b.vx = (dx / d) * spd;
+        b.vy = (dy / d) * spd;
+        b.dmg *= 0.82;
+        b.ray = false;
+        // Arc Conduit: multi-pellet Scatter Cannon only arcs on ~1 in 3 bounces (perf + balance)
+        if (this.duos.has('arc_conduit') && (b.weaponId !== 'shotgun' || this.roll() < 0.34)) {
+          this._chainLightning(hitTarget, dmg * 0.45, 2);
+        }
+        if (this.audio.ricochet) this.audio.ricochet();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _castBeam(b) {
+    const { x, y, dx, dy, length, hits } = rayContacts(this, b);
+    const laser = b.weaponId === 'laser';
+    let end = length, struck = 0;
+    if(b.rail && hits.length>54) {
+      const stride=Math.ceil(hits.length/36);
+      b.perkArcs={stride,n:0,power:0};
+      b.kitArcs={stride,n:0,power:0};
+    }
+    for (const { d, target, kind } of hits) {
+      if (target.hp <= 0) continue;
+      b.x = x + dx * d;
+      b.y = y + dy * d;
+      let through = false;
+      if (kind === 'gate') this._impactGate(b, target);
+      else if (kind === 'pylon') {
+        target.hp -= b.dmg;
+        this.spawnSpark(b.x,b.y,26,[1,.85,.25],1.1);
+      } else if (kind === 'boss') through = this._impactBoss(b);
+      else through = this._impactEnemy(b, target);
+      struck++;
+      // The shockwave belongs to the point of entry. An infinite rail should
+      // never detonate the entire column for every unit it touches.
+      b.blast = 0;
+      if (!through || !b.ray) { end = d; break; }
+    }
+    if(b.perkArcs) {
+      this._flushArc(b.perkArcs);
+      this._flushArc(b.kitArcs);
+      b.perkArcs=b.kitArcs=null;
+    }
+    if (this.beams.length < 112) {
+      const life = laser ? b.cycle + .052 : .235;
+      const width = (laser ? 4.8 + this.trigger.focus * 3 : 9.4) * Math.min(1.54, b.width ** .33) *
+        (b.tuning==='fork'?.61:b.tuning==='snap'?.63:b.tuning==='nova'?1.46:b.tuning==='iris'?1.16:1);
+      this.beams.push({ kind: b.weaponId, x, y, h: b.h, dx, dy, len: end, fi: b.fi,
+        width: width * (b.main ? 1 : .62), main: b.main, rgb: b.rgb,
+        coreRgb: laser ? [.88, 1, .94] : [1, .88, 1], life, maxLife: life,
+        rings: laser ? 0 : Math.min(6, Math.floor(end / 120)), struck });
+    }
+    // A ricochet leaves the ray as an ordinary, already-deflected tracer.
+    return !b.ray;
   }
 
   _updateBullets(dt) {
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
+      if (b.ray) {
+        if (!this._castBeam(b)) this.bullets.splice(i, 1);
+        continue;
+      }
       b.life -= dt;
       if (b.life <= 0 || b.y < SPAWN_FAR - 350 || b.y > VIEW_H + 100 || b.x < -80 || b.x > W + 80) {
         this.bullets.splice(i, 1);
@@ -1859,9 +2386,10 @@ export class Game {
 
       // Homing steering
       if (b.homing) {
-        let target = this.boss;
+        let target = b.lane==='left'?this.boss:null;
         let bestD2 = target ? dist2(b.x, b.y, target.x, target.y) : 340 * 340;
         for (const e of this.enemies) {
+          if(e.entering || (b.lane==='right'&&e.y<=DIVIDER_Y_MAX))continue;
           const d2 = dist2(b.x, b.y, e.x, e.y);
           if (d2 < bestD2) { bestD2 = d2; target = e; }
         }
@@ -1877,16 +2405,17 @@ export class Game {
       const prevX = b.x;
       const prevY = b.y;
       b.age = (b.age || 0) + dt;
-      // Subtle micro-salvo S-curve arc on rockets during initial launch
-      if (b.arcSide && b.age < 0.28) {
-        const arcPush = Math.sin((b.age / 0.28) * Math.PI * 2) * b.arcSide * 95 * dt;
-        b.x += arcPush;
+      // A smooth fin-out/return arc. Integrate the difference between two
+      // samples so rockets fly the same path on a 30 or 120 Hz display.
+      if (b.arcSide && b.age - dt < .39) {
+        const at = Math.min(1, b.age / .39), old = Math.max(0, (b.age - dt) / .39);
+        b.x += (Math.sin(Math.PI * at) ** 2 - Math.sin(Math.PI * old) ** 2) * b.arcSide * 21;
       }
       b.x += b.vx * dt;
       b.y += b.vy * dt;
 
       // Rocket crisp thruster core exhaust (no muddy additive grey haze)
-      if (b.weaponId === 'rocket' && Math.random() < 0.65) {
+      if (b.weaponId === 'rocket' && this.fx() < 0.65) {
         const spd = Math.hypot(b.vx, b.vy) || 1;
         const tx = b.x - (b.vx / spd) * 14;
         const ty = b.y - (b.vy / spd) * 14;
@@ -1913,18 +2442,12 @@ export class Game {
       // Shootable Right-Side Upgrade Gates check (only Right-lane bullets can pump gates!)
       if (b.lane === 'right') {
         for (const gp of this.gates) {
-          if (Math.abs(b.y - gp.y) < 24 && b.x >= gp.x1 - 8 && b.x <= gp.x2 + 8) {
+          const t=clamp((gp.y-prevY)/(b.y-prevY||1),0,1);
+          const hitX=prevX+t*(b.x-prevX);
+          if (Math.abs(prevY+t*(b.y-prevY)-gp.y)<24 && hitX>=gp.x1-8 && hitX<=gp.x2+8) {
             const slot = gp.slot;
             if (!slot.claimed) {
-              // Roll crits on gate hits so Crit-focused weapons pump gates at full DPS!
-              const { dmg: gateDmg } = this._rollCrit(b.dmg);
-              const leveled = slot.pump(gateDmg, this);
-              this.spawnSpark(b.x, gp.y, 30, b.rgb, 0.9);
-              if (leveled) {
-                this.maxGateTier = Math.max(this.maxGateTier, slot.tier || 0);
-                this.addFloatText(gp.cx, gp.y, 96, '★ GATE EVOLVED! ★', '#ffd23f', 18);
-                this.spawnRing(gp.cx, gp.y, 70, [1.0, 0.85, 0.25], 0.35);
-              }
+              this._impactGate(b, gp);
               consumed = true;
               break;
             }
@@ -1936,137 +2459,31 @@ export class Game {
       // Boss Pylons + Boss hit (blocked for Right-lane bullets while boss is north of divider)
       if (this.boss && (b.lane === 'left' || this.boss.y > DIVIDER_Y_MAX)) {
         for (const py of this.boss.pylons) {
-          if (py.hp > 0 && dist2(b.x, b.y, py.x, py.y) < 26 * 26) {
+          if (py.hp > 0 && segmentDistance2(py.x,py.y,prevX,prevY,b.x,b.y) < 26 * 26) {
             py.hp -= b.dmg;
             this.spawnSpark(b.x, b.y, 26, [1.0, 0.85, 0.25], 1.1);
             consumed = true;
             break;
           }
         }
-        if (!consumed && (!b.hitIds || !b.hitIds.has(this.boss)) && dist2(b.x, b.y, this.boss.x, this.boss.y) < (this.boss.radius + 10) ** 2) {
-          if (b.hitIds) b.hitIds.add(this.boss);
-          const { dmg: rawDmg, critLv } = this._rollCrit(b.dmg * this.stats.bossDmg);
-          const match = getWeaponMatchup(b.weaponId, this.boss, critLv);
-          const dmg = rawDmg * match.mult;
-          this.boss.takeDamage(dmg, this);
-          this.audio.hit(critLv, match.tag);
-          const sparkCol = match.tag === 'armor_res' ? [1.0, 0.92, 0.62] : b.rgb;
-          this.spawnSpark(b.x, b.y, 24, sparkCol, match.tag === 'armor_res' ? 1.35 : 1.0);
-          if (b.blast > 0) this._bulletBlast(b, dmg, this.boss);
-          if (b.pierce > 0) b.pierce--;
-          else consumed = true;
+        if (!consumed && (!b.hitIds || !b.hitIds.has(this.boss)) && segmentDistance2(this.boss.x,this.boss.y,prevX,prevY,b.x,b.y) < (this.boss.radius + 10) ** 2) {
+          consumed = !this._impactBoss(b);
         }
       }
       if (consumed) { this.bullets.splice(i, 1); continue; }
 
       // Spatial Grid Enemy collisions (Right-lane bullets can only hit enemies that breached y > DIVIDER_Y_MAX)
-      let hitTarget = null;
-      this._queryGrid(b.x, b.y, (e) => {
-        if (b.hitIds && b.hitIds.has(e)) return;
-        if (b.lane === 'right' && e.y <= DIVIDER_Y_MAX) return;
-        const r = e.radius + 8 + b.width * 2;
-        if (dist2(b.x, b.y, e.x, e.y) <= r * r) {
-          hitTarget = e;
-          return false;
-        }
-      });
-
-      if (hitTarget) {
-        if (b.hitIds) b.hitIds.add(hitTarget);
-        const mult = (hitTarget.elite ? this.stats.bossDmg : 1) * (hitTarget.slow > 0 && this.perks.cryoNova > 0 ? 1.25 : 1);
-        const { dmg: rawDmg, critLv } = this._rollCrit(b.dmg * mult);
-        const match = getWeaponMatchup(b.weaponId, hitTarget, critLv);
-        const shredMult = b.shred && hitTarget.def.armor === 'heavy' ? 1.30 : 1.0;
-        // Scatter Cannon point-blank "meatshot": +30% damage on targets close to the squad
-        const isMeatshot = b.weaponId === 'shotgun' && dist2(this.squad.x, this.squad.y, hitTarget.x, hitTarget.y) < 240 * 240;
-        const dmg = rawDmg * match.mult * shredMult * (isMeatshot ? 1.3 : 1);
-        this._damageEnemy(hitTarget, dmg, critLv);
-
-        // Tier 4-5 Weapon Perks: Burn (Dragon Breath/Napalm/Gamma), Singularity Bolts, Weapon Chain Arc, Absolute Zero
-        if (b.burn && hitTarget.hp > 0) {
-          hitTarget.burn = 2.8;
-          hitTarget.burnStacks = Math.min(10, (hitTarget.burnStacks || 0) + 1);
-          hitTarget.burnDmg = Math.min(1e120, (hitTarget.burnDmg || 0) + dmg * 0.22);
-        }
-        if (b.singularity && critLv >= 1 && Math.random() < 0.22 && this.vortexes.length < 5) {
-          this.vortexes.push({ x: hitTarget.x, y: hitTarget.y, life: 1.5, r: 135 });
-          this.audio.vortex();
-        }
-        if (b.chain > 0 && Math.random() < 0.40) {
-          this._chainLightning(hitTarget, dmg * 0.45, b.chain + 1);
-        }
-        if (b.absZero && hitTarget.hp <= 0 && hitTarget.slow > 0 && this.delayedBlasts.length < 48) {
-          this.delayedBlasts.push({ delay: 0.02, x: hitTarget.x, y: hitTarget.y, radius: 74, dmg: dmg * 0.85, rgb: [0.38, 0.85, 1.0], exclude: hitTarget });
-        }
-
-        this.audio.hit(critLv, isMeatshot ? 'meatshot' : match.tag);
-
-        // Material-aware hit sparks: gold metallic ricochet vs armor, emerald-cyan vs shields, bright shatter on crit
-        if (match.tag === 'armor_res') {
-          this.spawnSpark(b.x, b.y, 22, [1.0, 0.92, 0.62], 1.35);
-        } else if (match.tag === 'shield_melt') {
-          this.spawnSpark(b.x, b.y, 22, [0.35, 1.0, 0.82], 1.2);
-        } else {
-          this.spawnSpark(b.x, b.y, 18, critLv > 0 ? [1.0, 0.92, 0.45] : b.rgb, critLv > 0 ? 1.25 : 0.9);
-        }
-
-        if (b.cryo) hitTarget.slow = 1.4;
-        // Shotgun close-range flak staggers & interrupts Cyber-Brute charges!
-        if (isMeatshot && hitTarget.kind === 'brute' && (hitTarget.chargeTimer > 0 || hitTarget.chargeTelegraph > 0)) {
-          hitTarget.chargeTimer = 0;
-          hitTarget.chargeTelegraph = 0;
-          this.addFloatText(hitTarget.x, hitTarget.y, 58, 'STAGGERED!', '#ff9d2e', 15);
-        }
-        if (b.kb > 0 && !(hitTarget.def.kbResist > 0.7)) {
-          const spd = Math.hypot(b.vx, b.vy) || 1;
-          hitTarget.x += (b.vx / spd) * 8 * b.kb;
-          hitTarget.y += (b.vy / spd) * 8 * b.kb;
-          const kbMaxX = hitTarget.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - hitTarget.radius : W - 22;
-          hitTarget.x = clamp(hitTarget.x, 22, kbMaxX);
-        }
-        if (b.blast > 0) this._bulletBlast(b, dmg, hitTarget);
-
-        if (b.pierce > 0) {
-          b.pierce--;
-          if (!b.rail) b.dmg *= 0.85;
-        } else if (b.ricochet > 0) {
-          b.ricochet--;
-          let next = null, bestD2 = 220 * 220;
-          this._queryGridRadius(b.x, b.y, 220, (oe) => {
-            if (oe.hp <= 0) return;
-            if (b.hitIds && b.hitIds.has(oe)) return;
-            if (b.lane === 'right' && oe.y <= DIVIDER_Y_MAX) return;
-            const d2 = dist2(b.x, b.y, oe.x, oe.y);
-            if (d2 < bestD2) { bestD2 = d2; next = oe; }
-          });
-          if (next) {
-            const spd = Math.hypot(b.vx, b.vy) || 800;
-            const dx = next.x - b.x, dy = next.y - b.y;
-            const d = Math.hypot(dx, dy) || 1;
-            b.vx = (dx / d) * spd;
-            b.vy = (dy / d) * spd;
-            b.dmg *= 0.82;
-            // Arc Conduit: multi-pellet Scatter Cannon only arcs on ~1 in 3 bounces (perf + balance)
-            if (this.duos.has('arc_conduit') && (b.weaponId !== 'shotgun' || Math.random() < 0.34)) {
-              this._chainLightning(hitTarget, dmg * 0.45, 2);
-            }
-            if (this.audio.ricochet) this.audio.ricochet();
-          } else {
-            this.bullets.splice(i, 1);
-          }
-        } else {
-          this.bullets.splice(i, 1);
-        }
-      }
+      const hitTarget=this._firstHit(b,prevX,prevY);
+      if (hitTarget && !this._impactEnemy(b, hitTarget)) this.bullets.splice(i, 1);
     }
   }
 
   _bulletBlast(b, dmg, exclude = null) {
-    this.explode(b.x, b.y, b.blast, dmg * 0.65, b.rgb, false, exclude);
+    this.explode(b.x, b.y, b.blast, dmg * 0.65, b.rgb, b.weaponId === 'sniper', exclude);
     if (b.cluster) {
       const subCount = b.thermo ? 6 : 4;
-      for (let c = 0; c < subCount; c++) {
-        const a = (c / subCount) * Math.PI * 2 + rand(-0.3, 0.3);
+      for (let c = 0; c < subCount && this.delayedBlasts.length<90; c++) {
+        const a = (c / subCount) * Math.PI * 2 + this.roll(-0.3, 0.3);
         const dist = b.blast * 0.58;
         this.delayedBlasts.push({
           delay: 0.06 + c * 0.04,
@@ -2081,19 +2498,19 @@ export class Game {
     }
   }
 
-  _rollCrit(base) {
-    const prof = computeWeaponProfile(WEAPON_MAP[this.weaponId], this.stats);
-    const c = prof.effCrit;
+  _rollCrit(base, b = null) {
+    const prof = b?.prof || computeWeaponProfile(WEAPON_MAP[b?.weaponId || this.weaponId], this.stats);
+    const c = prof.effCrit + (b?.boosted ? .25 : 0);
     const cm = prof.effCritMult;
     if (c >= 2.0) {
-      if (Math.random() < c - 2.0) return { dmg: base * cm * 3.5, critLv: 2 };
+      if (this.roll() < c - 2.0) return { dmg: base * cm * 3.5, critLv: 2 };
       return { dmg: base * cm * 2.0, critLv: 2 };
     }
     if (c >= 1.0) {
-      if (Math.random() < c - 1.0) return { dmg: base * cm * 2.0, critLv: 2 };
+      if (this.roll() < c - 1.0) return { dmg: base * cm * 2.0, critLv: 2 };
       return { dmg: base * cm, critLv: 1 };
     }
-    if (Math.random() < c) return { dmg: base * cm, critLv: 1 };
+    if (this.roll() < c) return { dmg: base * cm, critLv: 1 };
     return { dmg: base, critLv: 0 };
   }
 
@@ -2109,9 +2526,8 @@ export class Game {
         this.enemyBullets.splice(i, 1);
         continue;
       }
-      if (dist2(eb.x, eb.y, sq.x, sq.y) < (eb.size + 20) ** 2) {
+      if (segmentDistance2(sq.x,sq.y,eb.x-eb.vx*freeze*dt,eb.y-eb.vy*freeze*dt,eb.x,eb.y)<(eb.size+20)**2) {
         sq.takeDamage(eb.dmg, false, this, eb.pct || 0, eb.src);
-        this.audio.hurt();
         this.enemyBullets.splice(i, 1);
       }
     }
@@ -2121,21 +2537,26 @@ export class Game {
     const sq = this.squad;
     for (let i = this.hazards.length - 1; i >= 0; i--) {
       const hz = this.hazards[i];
+      if(hz.well)pullWell(this,hz,dt);
       hz.t -= dt;
       if (hz.t <= 0) {
+        if(hz.lead)this.audio.fieldStrike?.(hz.sector);
         if (hz.kind === 'beam') {
           const ux = hz.x2 - hz.x1, uy = hz.y2 - hz.y1;
+          if(hz.sector!==undefined){
+            const len=Math.hypot(ux,uy)||1;
+            this.beams.push({x:hz.x1,y:hz.y1,dx:ux/len,dy:uy/len,len,width:14,
+              rgb:[1,.14,.23],coreRgb:[1,.94,.8],life:.146,maxLife:.146,rings:0});
+          }
           const t = clamp(((sq.x - hz.x1) * ux + (sq.y - hz.y1) * uy) / (ux * ux + uy * uy || 1), 0, 1);
           const px = hz.x1 + ux * t, py = hz.y1 + uy * t;
           if (Math.hypot(sq.x - px, sq.y - py) < 26) {
             sq.takeDamage(hz.dmg, true, this, hz.pct || 0, hz.src);
-            this.audio.hurt();
           }
         } else {
           this.spawnRing(hz.x, hz.y, hz.r, hz.acid ? [0.85, 0.3, 1.0] : [1.0, 0.25, 0.35], 0.45);
           if (dist2(sq.x, sq.y, hz.x, hz.y) <= (hz.r + 18) ** 2) {
             sq.takeDamage(hz.dmg, true, this, hz.pct || 0, hz.src);
-            this.audio.hurt();
           }
         }
         this.hazards.splice(i, 1);
@@ -2144,15 +2565,21 @@ export class Game {
   }
 
   _updateParticles(dt) {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
+    // A busy volley can retire hundreds of particles at once. Compact in
+    // one pass and reuse their storage, including across quality changes.
+    this.particleLimit=PARTICLE_LIMITS[this.renderer.qualityLevel??2];
+    let write=0;
+    for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       p.life -= dt;
-      if (p.life <= 0) { this.particles.splice(i, 1); continue; }
+      if (p.life <= 0 || write>=this.particleLimit) { this.sparkPool.push(p); continue; }
+      this.particles[write++]=p;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z = Math.max(0, p.z + p.vz * dt);
       p.vz -= 420 * dt;
     }
+    this.particles.length=write;
     for (let i = this.debris.length - 1; i >= 0; i--) {
       const d = this.debris[i];
       d.life -= dt;
@@ -2196,9 +2623,11 @@ export class Game {
   }
 
   _updateCamera() {
-    const sx = this.shake > 0 ? rand(-this.shake, this.shake) : 0;
-    const sy = this.shake > 0 ? rand(-this.shake, this.shake) : 0;
-    this.renderer.updateCamera(this.squad.x, sx, sy);
+    const impulse=recoilOffset(this);
+    const rumble=this.reducedMotion?0:this.shake;
+    const sx=impulse*(this.trigger?.kickX||0)+rumble*Math.sin(this.time*69);
+    const sy=impulse+rumble*Math.cos(this.time*82)*.92;
+    this.renderer.updateCamera(this.squad.x, sx, sy,!!this.range);
   }
 
   _checkAchievements() {
@@ -2209,7 +2638,7 @@ export class Game {
         this.save.medals += a.reward;
         this.writeSave();
         this.audio.achievement();
-        this.ui.toast('ACHIEVEMENT UNLOCKED', a.name, `+${a.reward} 🎖 Medals`);
+        this.ui.toast('ACHIEVEMENT UNLOCKED', a.name, `+${a.reward} medals`);
       }
     }
   }
@@ -2219,8 +2648,13 @@ export class Game {
     const ascMult = Math.pow(1.5, this.save.asc.asc_medals || 0);
     // Wave & boss milestone-driven payout (logarithmic coin bonus so 1,800-enemy waves don't flood medals)
     const coinBonus = Math.floor(Math.log2(1 + this.totalCoins / 500) * 4);
-    const base = coinBonus + this.wave * 4 + this.bossKills * 10;
-    return Math.max(3, Math.round(base * bounty * ascMult));
+    const completed=Math.max(0,this.run.cleared-this.runStartWave+1);
+    // Only pay for progress made since deployment. A restored checkpoint
+    // is never itself a clear, even if the player loses on the first wave.
+    const waveBonus=completed*4;
+    const base=coinBonus + waveBonus + this.bossKills*10;
+    if(!completed && !this.bossKills && (this.run.retired || !this.kills))return 0;
+    return Math.max(3, Math.round(base * bounty * ascMult * heatBonus(this.run.heat)));
   }
 
   // Ascension needs Level 50 reached again since the last Ascension, so it can't be repeated for free Cores
@@ -2252,15 +2686,36 @@ export class Game {
     return gain;
   }
 
-  gameOver() {
-    this.state = 'over';
-    const earned = this.medalsEarned();
-    this.save.medals += earned;
-    this.save.kills += this.kills;
-    if (this.score > this.save.bestScore) this.save.bestScore = this.score;
+  gameOver() { this.finishRun(false); }
+
+  retire() {
+    if(this.state!=='paused')return;
+    this.run.retired=true;
+    this.finishRun(false);
+  }
+
+  finishRun(won=false) {
+    if (this.range) return this.leaveRange();
+    if(this.run.paid || this.state==='menu')return;
+    this.run.paid=true;
+    this.run.won=won;
+    this.state='over';
+    const earned=this.medalsEarned()+this.run.rewards;
+    this.save.medals+=earned;
+    bankKills(this);
+    if(!this.run.mission && this.score>this.save.bestScore)this.save.bestScore=this.score;
     this.writeSave();
-    this.audio.gameOver();
+    if(won)this.audio.achievement();
+    else if (!this.run.retired) this.audio.gameOver();
     this.ui.showGameOver(earned);
+  }
+
+  overrun() {
+    if(this.state!=='victory'||this.run.paid)return;
+    this.run.overrun=true;
+    this.state='playing';
+    this.ui.syncOverlays();
+    this.showBanner('OVERRUN','THE HORDE CONTINUES','#ffc14e');
   }
 
   render(input) {
@@ -2287,8 +2742,13 @@ export class Game {
       for (const pk of this.pickups) pk.draw(r, this);
 
       // Transient weapon beams & muzzle cones (Railgun, Shotgun blast, Laser flash)
+      drawCharge(this, r);
       for (const bm of this.beams) {
         const a = clamp(bm.life / bm.maxLife, 0, 1);
+        if (bm.kind && r.energy) {
+          drawRay(this, r, bm, a);
+          continue;
+        }
         const cx = bm.x + bm.dx * (bm.len * 0.5);
         const cy = bm.y + bm.dy * (bm.len * 0.5);
         r.pushStreak(cx, cy, 20, bm.dx, bm.dy, 0, bm.width * (0.6 + 0.4 * a), bm.len * 0.5, bm.rgb[0], bm.rgb[1], bm.rgb[2], a * 0.85);
@@ -2307,38 +2767,27 @@ export class Game {
       for (const b of this.bullets) {
         const spd = Math.hypot(b.vx, b.vy) || 1;
         const dx = b.vx / spd, dy = b.vy / spd;
-        const wId = b.weaponId || 'rifle';
-
-        if (wId === 'rocket' || b.homing) {
-          const s = b.homing ? 11 : clamp(15 * b.width * 0.78, 13, 24);
-          r.pushMesh('proj_rocket', b.x, b.y, 20, s, s, s, Math.atan2(b.vx, b.vy), 1, 1, 1, 1, 0.65);
-          r.pushStreak(b.x - dx * 12, b.y - dy * 12, 20, dx, dy, 0, 6, 15, 1.0, 0.65, 0.18, 0.95);
-        } else if (wId === 'laser') {
-          const hl = Math.min(72, 48 * b.len);
-          r.pushStreak(b.x, b.y, 19, dx, dy, 0, Math.min(14, 5.5 * b.width), hl, b.rgb[0], b.rgb[1], b.rgb[2], 0.9);
-          r.pushStreak(b.x, b.y, 20, dx, dy, 0, Math.min(5, 2.0 * b.width), hl, 0.95, 1.0, 0.98, 1.0);
-        } else if (wId === 'sniper') {
-          const hl = Math.min(68, 46 * b.len);
-          r.pushStreak(b.x, b.y, 19, dx, dy, 0, Math.min(12, 4.6 * b.width), hl, b.rgb[0], b.rgb[1], b.rgb[2], 0.95);
-          r.pushGlow(b.x + dx * 10, b.y + dy * 10, 20, 12, 1.0, 0.94, 1.0, 0.95);
-        } else if (wId === 'machinegun') {
-          r.pushStreak(b.x, b.y, 18, dx, dy, 0, Math.min(6, 2.3 * b.width), Math.min(44, 30 * b.len), b.rgb[0], b.rgb[1], b.rgb[2], 0.95);
-          r.pushGlow(b.x + dx * 8, b.y + dy * 8, 19, 5, 1.0, 0.98, 0.86, 0.9);
-        } else if (wId === 'shotgun') {
-          r.pushStreak(b.x, b.y, 18, dx, dy, 0, Math.min(10, 4.2 * b.width), Math.min(16, 9 * b.len), b.rgb[0], b.rgb[1], b.rgb[2], 0.95);
-          r.pushGlow(b.x, b.y, 19, Math.min(14, 7.5 * b.width), 1.0, 0.88, 0.45, 0.95);
-        } else {
-          // Pulse Rifle: crisp dual-layer cyan plasma bolt
-          const hl = Math.min(34, 20 * b.len);
-          r.pushStreak(b.x, b.y, 18, dx, dy, 0, Math.min(12, 4.8 * b.width), hl, b.rgb[0], b.rgb[1], b.rgb[2], 0.92);
-          r.pushStreak(b.x, b.y, 19, dx, dy, 0, Math.min(5, 2.0 * b.width), hl * 0.7, 0.92, 1.0, 1.0, 1.0);
-        }
+        drawRound(r, b, dx, dy);
       }
 
-      // Enemy bullets: distinct 2-layer silhouette (dark spinning diamond core + bright crimson/magenta halo)
+      // The luminous wake is in the scene. Overlay draws the core last so
+      // incoming fire is visible even through a large overdriven formation.
       for (const eb of this.enemyBullets) {
-        r.pushMesh('diamond', eb.x, eb.y, 18, eb.size * 1.15, eb.size * 1.15, eb.size * 1.15, this.time * 8, 0.14, 0.04, 0.10, 1.0, 0.4);
-        r.pushGlow(eb.x, eb.y, 18, eb.size * 2.1, eb.rgb[0], eb.rgb[1], eb.rgb[2], 1.0);
+        r.pushGlow(eb.x, eb.y, 18, eb.size * 2.65, eb.rgb[0], eb.rgb[1], eb.rgb[2], .84);
+        if (eb.y>0 && r.qualityLevel>0) r.pushStreak(eb.x-eb.vx*.05,eb.y-eb.vy*.05,18,
+          eb.vx,eb.vy,0,eb.size*.94,16,1,.034,.072,.84);
+      }
+
+      for(const mark of this.hazards) if(mark.sector!==undefined)drawSectorStrike(r,mark,this.time);
+      if(this.run.flank)drawFlank(r,this.run.flank,this.time);
+      const relay=this.run.link;
+      if(relay && relay.t>0){
+        const {x,y,radius,bonus}=relay;
+        const [red,green,blue]=bonus.rgb;
+        r.pushRing(x,y,radius*1.14,red,green,blue,.9);
+        r.pushRing(x,y,radius*(1+Math.sin(this.time*5)*.08),red,green,blue,.46);
+        r.pushMesh('diamond',x,y,20+Math.sin(this.time*3)*5,17,26,17,this.time*3,red,green,blue,1,2.35);
+        r.pushGlow(x,y,28,34,red,green,blue,.52);
       }
 
       // Vortexes & Rings
@@ -2355,7 +2804,12 @@ export class Game {
         r.pushMesh(d.kind, d.x, d.y, d.z, d.sx * s, d.sy * s, d.sz * s, d.ry, d.r, d.g, d.b, 1, 0.5, d.rx, d.rz);
       }
       for (const p of this.particles) {
-        r.pushGlow(p.x, p.y, p.z, p.size, p.r, p.g, p.b, clamp(p.life / p.maxLife, 0, 1));
+        const fade = clamp(p.life / p.maxLife, 0, 1);
+        if ((p.vx || p.vy) && r.qualityLevel > 0) {
+          const v = Math.hypot(p.vx,p.vy,p.vz);
+          r.pushStreak(p.x,p.y,p.z,p.vx,p.vy,p.vz,Math.max(1.6,p.size*.41),clamp(v*.053,4,19),
+            p.r,p.g,p.b,fade);
+        } else r.pushGlow(p.x, p.y, p.z, p.size, p.r, p.g, p.b, fade * .76);
       }
     }
 

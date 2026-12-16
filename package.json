@@ -4,12 +4,27 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "sound": "node scripts/sound.mjs",
+    "vendor": "node scripts/vendor.mjs",
     "start": "node server.mjs",
-    "test": "node tests/sim.mjs",
+    "portraits": "node scripts/portraits.mjs",
+    "test": "node tests/sim.mjs && node tests/arsenal.mjs && node tests/tuning.mjs && node tests/progression.mjs && node tests/settings.mjs && node tests/flanks.mjs",
+    "test:audio": "node tests/audio.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "test:all": "npm test && npm run test:audio && npm run test:browser",
+    "stress": "node tests/stress.mjs",
+    "playthrough": "node tests/playthrough.mjs",
+    "idle": "node tests/idle.mjs",
     "sim": "node tests/balance-sim.mjs",
     "sim:meta": "node tests/balance-sim.mjs --mode=meta --runs=6 --max-wave=20",
     "sim:freeze": "node tests/balance-sim.mjs --mode=freeze",
     "sim:deep": "node tests/balance-sim.mjs --mode=deep --max-wave=1000",
     "sim:overflow": "node tests/balance-sim.mjs --mode=deep --max-wave=1000 --immortal"
+  },
+  "devDependencies": {
+    "@fontsource/barlow-condensed": "5.3.1",
+    "esbuild": "0.25.12",
+    "playwright": "1.49.1",
+    "three": "0.180.0"
   }
 }

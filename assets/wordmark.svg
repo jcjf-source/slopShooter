@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 228" fill-rule="evenodd">
+  <title>Slop Shooter</title>
+  <defs>
+    <linearGradient id="paint" x2="0%" y2="100%"><stop stop-color="#ff8839"/><stop offset=".9" stop-color="#ff5420"/></linearGradient>
+    <linearGradient id="white" x2="0%" y2="100%"><stop stop-color="#fffef2"/><stop offset="1" stop-color="#e1e4de"/></linearGradient>
+    <path id="s" d="M15 0H62V22H24v13l38 11v39L48 100H0V78h38V64L0 53V15Z"/>
+    <path id="o" d="M15 0H64V85L49 100H0V15ZM24 21V79H40V21Z"/>
+    <path id="p" d="M0 0H64V50L49 65H24V100H0ZM24 21V44H40V21Z"/>
+    <path id="r" d="M0 0H64V46L51 57L67 100H41L29 63H24V100H0ZM24 21V43H40V21Z"/>
+    <filter id="chips" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".33 .64" numOctaves="3" result="n" seed="58"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 -9 0 0 6.49"/>
+      <feComposite in="SourceGraphic" operator="in"/>
+    </filter>
+    <g id="logo">
+      <g transform="translate(1) scale(1.31 1.08)" fill="url(#white)">
+        <use href="#s"/>
+        <path d="M67 0H91V77H121V100H67Z"/>
+        <use href="#o" x="126"/>
+        <use href="#p" x="195"/>
+      </g>
+      <path fill="#ff6829" d="M351 0H386L358 108H324Z"/>
+      <path fill="#ff6829" d="M395 0H430L402 108H367Z"/>
+      <path fill="#ff6829" d="M439 0H474L446 108H411Z"/>
+      <g transform="translate(0 115) scale(1.014 1.035)" fill="url(#paint)">
+        <use href="#s"/>
+        <path d="M67 0H91V38H106V0H130V100H106V61H91V100H67Z"/>
+        <use href="#o" x="135"/>
+        <use href="#o" x="204"/>
+        <path d="M273 0H333V23H315V100H291V23H273ZM338 0H393V21H362V39H389V60H362V79H393V100H338Z"/>
+        <use href="#r" x="398"/>
+      </g>
+    </g>
+  </defs>
+  <g transform="translate(44 2) skewX(-11)">
+    <use href="#logo" y="5" stroke="#07131b" stroke-width="4"/>
+    <use href="#logo" filter="url(#chips)"/>
+  </g>
+</svg>

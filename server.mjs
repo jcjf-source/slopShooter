@@ -13,6 +13,8 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml',
@@ -23,7 +25,7 @@ const MIME = {
   '.mp3': 'audio/mpeg',
 };
 
-const server = http.createServer((req, res) => {
+export const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
   const relPath = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
   const fullPath = path.resolve(ROOT, relPath);
@@ -49,6 +51,8 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`Slop Shooter running at http://localhost:${PORT}`);
-});
+if (path.resolve(process.argv[1] || '.') === fileURLToPath(import.meta.url)) {
+  server.listen(PORT, () => {
+    console.log(`Slop Shooter running at http://localhost:${server.address().port}`);
+  });
+}
