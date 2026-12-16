@@ -1,4 +1,5 @@
-import { W, VIEW_H, SPAWN_FAR, FOG_CLEAR, FOG_FAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, pick, weightedPick, fmtNum, toRoman } from './utils.js';
+import { emitter } from './arsenal.js';
+import { W, dist2, VIEW_H, SPAWN_FAR, FOG_CLEAR, FOG_FAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, pick, weightedPick, fmtNum, toRoman } from './utils.js';
 import { TIERS, WEAPONS, WEAPON_MAP, RARITIES, weaponPerks, ENEMY_TYPES, BOSS_TYPES, BOSS_AFFIXES, GATE_TYPES, POWERUPS, rollRarity, remapStatsForWeapon } from './data.js';
 
 export const MAX_ARMY = 1e12;
@@ -28,11 +29,13 @@ export class Squad {
     this.vx = 0;
     this.vy = 0;
     this.count = 8;
+    this.peak=this.count;
     this.figures = [];
     this.fireCd = 0;
     this.gunMult = 1;
     this.bulletWidth = 1;
     this.hurtFlash = 0;
+    this.recovery = 0;
     this.dashTimer = 0;
     this.dashCd = 0;
     this.dashVx = 0;
@@ -54,6 +57,7 @@ export class Squad {
   }
 
   sync(silent = false) {
+    this.peak=Math.max(this.count,this.peak);
     let rem = this.count;
     const figs = [];
     const oldMaxTier = this.figures.length ? this.figures[0].tier : 0;
@@ -79,11 +83,25 @@ export class Squad {
       figs[figs.length - 1].w += rem;
     }
 
+    // Rebuilding the formation for a recruit should not heal the entire squad.
+    // Match surviving figures of each rank in their old order.
+    let previous=0;
+    for (const f of figs) {
+      while(previous<this.figures.length && this.figures[previous].tier>f.tier)previous++;
+      const old=this.figures[previous];
+      if(old && old.tier===f.tier){
+        if(old.hp>0)f.hp=old.hp;
+        f.wound=old.wound%SOLDIER_HP;
+        f.recoil=old.recoil;
+        previous++;
+      }
+    }
+
     // Golden-angle spiral layout (largest tiers in center)
     const golden = 2.3999632;
     for (let i = 0; i < figs.length; i++) {
       const f = figs[i];
-      const rad = i === 0 ? 0 : 12 + Math.sqrt(i) * 11;
+      const rad = i === 0 ? 0 : 14 + Math.sqrt(i) * 13;
       const ang = i * golden;
       f.ox = Math.cos(ang) * rad;
       f.oy = Math.sin(ang) * rad * 0.65;
@@ -106,7 +124,9 @@ export class Squad {
   // pct: share of the whole squad this hit removes (scaled by armor, capped at 25% per hit),
   // so a huge blob can no longer shrug off telegraphed attacks. source feeds the "Killed by" breakdown.
   takeDamage(dmg, area = false, game = null, pct = 0, source = 'Enemy fire') {
-    if (this.dashTimer > 0 || (game && (game.powers.shield > 0 || game.lastStand > 0))) return;
+    if (this.dashTimer > 0 || this.recovery>0 || (game && (game.powers.shield > 0 || game.lastStand > 0))) return;
+    game?.audio?.hurt?.();
+    const roll=game?.run?.random||Math.random;
     const armorMult = armorTaken(game ? game.stats.armor : 0);
     const finalDmg = dmg * armorMult;
     this.hurtFlash = 0.2;
@@ -116,7 +136,7 @@ export class Squad {
       this.count = 0;
     } else {
       // Pick a figure (front or random)
-      const idx = Math.floor(Math.random() * Math.min(this.figures.length, 10));
+      const idx = Math.floor(roll() * Math.min(this.figures.length, 10));
       const f = this.figures[idx];
       if (f.tier === 0 && f.w === 1) {
         f.hp -= finalDmg;
@@ -129,7 +149,9 @@ export class Squad {
         const lost = Math.floor(f.wound / SOLDIER_HP);
         if (lost > 0) {
           f.wound -= lost * SOLDIER_HP;
-          this.lose(Math.min(this.count, lost));
+          // A single large area hit cannot bypass the same share limit as a
+          // telegraphed strike simply because it rolled a high-tier figure.
+          this.lose(Math.min(Math.max(1,Math.floor(before*MAX_HIT_SHARE)), lost));
         }
       }
 
@@ -137,27 +159,30 @@ export class Squad {
       if (pct > 0 && this.count > 0) {
         const expected = Math.min(before * MAX_HIT_SHARE, before * pct * armorMult);
         let n = Math.floor(expected);
-        if (Math.random() < expected - n) n++;
+        if (roll() < expected - n) n++;
         const already = before - this.count;
         if (n > already) this.lose(Math.min(this.count, n - already));
       }
     }
 
     const lostTotal = before - this.count;
+    if(lostTotal>0)this.recovery=.09;
     if (lostTotal > 0 && game && game.onSquadLoss) game.onSquadLoss(lostTotal, source);
   }
 
   update(dt, axis, game) {
     if (this.hurtFlash > 0) this.hurtFlash = Math.max(0, this.hurtFlash - dt);
+    this.recovery=Math.max(0,this.recovery-dt);
     if (this.dashCd > 0) this.dashCd = Math.max(0, this.dashCd - dt);
 
     const prevX = this.x;
     if (this.dashTimer > 0) {
+      const stride=Math.min(dt,this.dashTimer);
       this.dashTimer = Math.max(0, this.dashTimer - dt);
-      this.x += this.dashVx * dt;
-      this.y += this.dashVy * dt;
-      if (Math.random() < 0.75) {
-        game.spawnGlowParticle(this.x + rand(-18, 18), this.y, 20, 26, [0.25, 0.95, 1.0], 0.25);
+      this.x += this.dashVx * stride;
+      this.y += this.dashVy * stride;
+      if (game.run.fx() < 0.75) {
+        game.spawnGlowParticle(this.x + game.run.fx(-18, 18), this.y, 20, 26, [0.25, 0.95, 1.0], 0.25);
       }
     } else {
       const spd = 280 * game.stats.moveSpeed * (game.overdrive > 0 ? 1.25 : 1);
@@ -195,7 +220,8 @@ export class Squad {
   }
 
   draw(renderer, game) {
-    const aimAngle = Math.atan2(game.aim.x - this.x, -(game.aim.y - this.y));
+    const tState = game.trigger;
+    const w = WEAPON_MAP[game.weaponId];
     const moving = Math.hypot(this.vx, this.vy) > 15;
     const t = game.time;
     const shieldOn = game.powers.shield > 0 || this.dashTimer > 0;
@@ -204,9 +230,10 @@ export class Squad {
     for (let i = 0; i < this.figures.length; i++) {
       const f = this.figures[i];
       const tier = TIERS[f.tier];
-      const sx = 24 * tier.scale;
-      const sy = 32 * tier.scale;
-      const bob = moving ? Math.abs(Math.sin(t * 14 + i * 0.7)) * 4.5 : Math.sin(t * 3 + i) * 1.0;
+      const sx = 34 * tier.scale;
+      const sy = 43 * tier.scale;
+      const pose = emitter(game, f, i, moving);
+      const { bob, angle: aimAngle, handX, handY, size } = pose;
       const sway = moving ? Math.sin(t * 14 + i * 0.7) * 0.08 : 0;
       const r = this.hurtFlash > 0 ? 1.0 : od ? 1.0 : tier.color[0];
       const g = this.hurtFlash > 0 ? 0.35 : od ? 0.85 : tier.color[1];
@@ -224,25 +251,20 @@ export class Squad {
         sx, sy, sx,
         aimAngle,
         r, g, b, 1.0, em,
-        0, sway
+        0, sway, moving ? Math.sin(t*14+i*.7) : 0
       );
 
-      // Every trooper visibly holds the squad's currently equipped 3D weapon pointed along aimAngle, with live kickback recoil!
-      const cosA = Math.cos(aimAngle);
-      const sinA = Math.sin(aimAngle);
-      const kick = (f.recoil || 0) * 8.5;
-      const handX = fx + cosA * (sx * 0.34) - sinA * (sx * 0.24) - sinA * kick;
-      const handY = fy - sinA * (sx * 0.34) - cosA * (sx * 0.24) + cosA * kick;
-      const wScale = sx * 0.72;
+      const rotation = game.weaponId === 'machinegun' || game.weaponId === 'laser';
       renderer.pushMesh(
-        `wep_${game.weaponId}`,
-        handX,
-        handY,
-        surfH + bob + sy * 0.26,
-        wScale, wScale, wScale,
-        aimAngle - Math.PI * 0.5,
-        1.0, 1.0, 1.0, 1.0, em * 0.5 + (f.recoil || 0) * 0.8
+        'wep_' + w.id, handX, handY, surfH + pose.h,
+        size, size, size, aimAngle + Math.PI * .5,
+        1, 1, 1, 1, em * .5 + f.recoil * .72,
+        0, f.recoil * (w.id === 'shotgun' ? .168 : .067), rotation ? tState?.roll || 0 : f.recoil
       );
+      if (i < 8 && (f.recoil || tState?.charging || tState?.focus || tState?.spin)) {
+        const strength = tState?.charging ? 1 - this.fireCd / tState.chargeTime : Math.max(f.recoil,tState?.focus || 0,tState?.spin * .48 || 0);
+        renderer.pushGlow(pose.tipX,pose.tipY,surfH + pose.h,6 + strength * 14,...w.rgb,.22 + strength * .61);
+      }
     }
 
     if (shieldOn) {
@@ -258,7 +280,7 @@ export class Squad {
 // Enemy
 // ============================================================================
 export class Enemy {
-  constructor(kind, x, y, diff) {
+  constructor(kind, x, y, diff, roll=rand) {
     const def = ENEMY_TYPES[kind];
     this.kind = kind;
     this.def = def;
@@ -269,6 +291,7 @@ export class Enemy {
     this.maxHp = def.hp * diff.hp;
     this.hp = this.maxHp;
     this.speed = def.speed * diff.speed;
+    this.entering = y < -560;
     this.dmg = def.dmg * diff.dmg;
     this.radius = def.radius;
     this.elite = !!def.elite;
@@ -282,14 +305,18 @@ export class Enemy {
     this.slow = 0;
     this.burn = 0;
     this.burnDmg = 0;
-    this.atkCd = rand(0.2, 0.9);
-    this.phase = rand(0, Math.PI * 2);
+    this.burnStacks = 0;
+    this.arc = 0;
+    this.stunTimer = 0;
+    this.breakStage = 0;
+    this.atkCd = roll(0.2, 0.9);
+    this.phase = roll(0, Math.PI * 2);
     this.chargeTelegraph = 0;
     this.chargeTimer = 0;
     this.chargeDirX = 0;
     this.chargeDirY = 1;
     this.sniperAim = 0;
-    this.summonCd = rand(2.5, 4.5);
+    this.summonCd = roll(2.5, 4.5);
   }
 
   update(dt, game) {
@@ -299,8 +326,8 @@ export class Enemy {
 
     if (this.burn > 0) {
       this.burn = Math.max(0, this.burn - dt);
-      this.hp -= this.burnDmg * dt * (this.y < -820 ? 0.08 : 1); // Portal Rift Shield
-      if (Math.random() < 0.25) {
+      this.hp -= this.burnDmg * dt * (this.entering ? 0 : 1); // Portal Rift Shield
+      if (game.run.fx() < 0.25) {
         game.spawnSpark(this.x, this.y, this.scaleY * 0.6, [1.0, 0.45, 0.1], 1.2);
       }
       if (this.hp <= 0) {
@@ -319,12 +346,15 @@ export class Enemy {
     const nx = dx / d;
     const ny = dy / d;
 
-    // Brisk entry from deep horizon fog (-1040 -> -250); Colossus lumbers out slowly!
-    if (this.y < -250 && this.kind !== 'colossus') {
-      this.y += Math.max(this.speed * freezeMult, 210) * dt;
+    // Enter the play space before attacking. Behind the portal rim even a
+    // frozen titan advances quickly enough for short-range kits to reach it.
+    if (this.y < -250) {
+      this.y += Math.max(this.speed * freezeMult, this.def.colossus?184:230) * dt;
+      if (this.y>=-560)this.entering=false;
       this.x = clamp(this.x, 22, DIVIDER_X - DIVIDER_HALF_W - this.radius);
       return true;
     }
+    this.entering=false;
 
     // Special enemy behaviors
     if (this.stunTimer > 0) {
@@ -340,8 +370,8 @@ export class Enemy {
           this.salvoShots--;
           this.salvoCd = 0.42;
           // 1 aimed dodgeable impact circle + 1 flanking missile shot
-          const hx = clamp(sq.x + rand(-48, 48), 44, W - 44);
-          const hy = clamp(sq.y + rand(-36, 36), VIEW_H * 0.42, VIEW_H - 64);
+          const hx = clamp(sq.x + game.run.enemyRandom(-48, 48), 44, W - 44);
+          const hy = clamp(sq.y + game.run.enemyRandom(-36, 36), VIEW_H * 0.42, VIEW_H - 64);
           game.addCircleHazard(hx, hy, 74, 1.25, this.dmg * 1.15, false, 0.07, 'Colossus missiles');
           const mDx = hx - this.x;
           const mDy = hy - this.y;
@@ -359,7 +389,7 @@ export class Enemy {
           );
           game.spawnGlowParticle(this.x, this.y, 190, 42, [1.0, 0.48, 0.14], 0.22);
         }
-      } else if (this.y > -780 && this.atkCd <= 0) {
+      } else if (this.y > -120 && this.atkCd <= 0) {
         // Pause march & telegraph missile salvo!
         this.salvoPause = 1.65;
         this.salvoShots = 3;
@@ -367,12 +397,12 @@ export class Enemy {
         this.atkCd = 5.4;
         this.flash = 0.16;
         if (game.audio.colossusSalvoWarn) game.audio.colossusSalvoWarn();
-        game.addFloatText(this.x, this.y, 265, '⚠ COLOSSUS SALVO!', '#ff7b2e', 18);
+        game.addFloatText(this.x, this.y, 265, 'COLOSSUS SALVO', '#ff7b2e', 18);
       } else {
         // Glacial, monumental march down the track
-        const stepSpd = this.y < -600 ? Math.max(this.speed, 26) : this.speed;
+        const stepSpd = Math.max(47, this.speed);
         this.x += nx * stepSpd * freezeMult * dt;
-        this.y += ny * stepSpd * freezeMult * dt;
+        this.y += ny * stepSpd * Math.max(.65,freezeMult) * dt;
       }
     } else if (this.kind === 'brute') {
       if (this.chargeTimer > 0) {
@@ -421,7 +451,7 @@ export class Enemy {
       if (this.summonCd <= 0 && game.enemies.length < 180) {
         this.summonCd = 4.2;
         for (let k = -1; k <= 1; k += 2) {
-          const m = new Enemy('zombie', clamp(this.x + k * 28, 30, W - 30), this.y + 12, game.diff);
+          const m = new Enemy('zombie', clamp(this.x + k * 28, 30, W - 30), this.y + 12, game.diff, game.run.enemyRandom);
           m.maxHp *= 0.65;
           m.hp = m.maxHp;
           game.enemies.push(m);
@@ -447,7 +477,6 @@ export class Enemy {
       this.atkCd = 0.68;
       const brute = this.kind === 'brute';
       sq.takeDamage(this.dmg, brute, game, brute ? 0.03 : 0.005, brute ? 'Brute charge' : 'Melee swarm');
-      game.audio.hurt();
     }
 
     // Despawn if way past bottom
@@ -464,7 +493,7 @@ export class Enemy {
     const r = hit ? 1.0 : cryo ? 0.35 : c[0];
     const g = hit ? 1.0 : cryo ? 0.78 : c[1];
     const b = hit ? 1.0 : cryo ? 1.0 : c[2];
-    const em = hit ? 2.6 : this.elite ? 0.65 : 0.25;
+    const em = hit ? 1.5+this.flash*10 : this.elite ? 0.65 : 0.25;
     const rot = Math.atan2(game.squad.x - this.x, game.squad.y - this.y);
     const squash = hit ? 1.12 : 1.0;
 
@@ -479,12 +508,12 @@ export class Enemy {
       this.x, this.y, surfH + bob,
       this.scaleX * squash, this.scaleY / squash, this.scaleZ * squash,
       rot, r, g, b, a, em,
-      0, sway
+      0, sway, Math.sin(stride)*.88
     );
 
     // Siege Colossus visual states: Rift Shield while emerging from portal + molten core flare as armor breaks
     if (this.def.colossus) {
-      if (this.y < -820) {
+      if (this.entering) {
         renderer.pushRing(this.x, this.y, 92 + Math.sin(game.time * 8) * 6, 0.78, 0.34, 1.0, 0.85 * a);
       } else if ((this.breakStage || 0) > 0) {
         const pulse = 0.6 + 0.4 * Math.sin(game.time * (5 + this.breakStage * 2));
@@ -501,7 +530,10 @@ export class Boss {
   constructor(wave, num, game) {
     const defIdx = (num - 1) % BOSS_TYPES.length;
     // Every 25th wave guarantees Singularity Mega-Boss
-    const def = wave % 25 === 0 ? BOSS_TYPES[5] : BOSS_TYPES[defIdx];
+    const mission = game.run?.mission;
+    this.finale = !mission && wave % 100 === 0;
+    const def = mission && mission.waves === wave ? BOSS_TYPES[mission.boss]
+      : wave % 25 === 0 ? BOSS_TYPES[5] : BOSS_TYPES[defIdx];
     this.def = def;
     this.kind = def.kind;
     this.mega = !!def.mega;
@@ -510,13 +542,23 @@ export class Boss {
     this.wave = wave;
 
     // Affix starting Wave 30+
-    this.affix = wave >= 30 ? pick(BOSS_AFFIXES) : null;
+    this.apex = !!game.run?.rules.has('rogue');
+    const roll = game.run?.bossRng || Math.random;
+    this.affix = this.apex || wave >= 30 ? BOSS_AFFIXES[Math.floor(roll()*BOSS_AFFIXES.length)] : null;
     const hpMult = this.affix ? this.affix.hpMult : 1;
-    const realDps = Math.max(120, game.estimateDps() * 4);
-    // Bosses scale primarily from waveScale with a modest floor so god-tier builds can genuinely melt them
+    const realDps = Math.max(120, (game._buildDps?.() ?? game.estimateDps()) * 4);
+    // Natural wave scaling is useful until area damage builds clear a horde
+    // in seconds but need hundreds of seconds against one target. Keep a
+    // bounded health budget based on the sustained single-target output.
     const minSeconds = this.mega ? 18 : Math.min(10, 5.5 + num * 1.1);
-    this.maxHp = Math.max(3000 * game.diff.hp * (this.mega ? 1.75 : 1), realDps * minSeconds) * hpMult;
+    const maxSeconds = this.finale ? 62 : this.mega ? 49 : 34;
+    const budget = 3000 * game.diff.hp * (this.mega ? 1.75 : 1);
+    this.maxHp = clamp(budget, realDps * minSeconds, realDps * maxSeconds) * hpMult;
     this.hp = this.maxHp;
+    this.isolated = 0;
+    this.exposed = false;
+    this.nextBreach = 0;
+    this.returns = 0;
 
     this.x = 196;
     this.y = -240;
@@ -540,15 +582,49 @@ export class Boss {
   getName() {
     const prefix = this.affix ? `[${this.affix.name.toUpperCase()}] ` : '';
     const tierTag = this.num > 1 ? ` MK-${toRoman(this.num)}` : '';
-    return `${prefix}${this.def.name}${tierTag}`;
+    return this.finale ? 'ECLIPSE  //  THE OVERLORD' : `${prefix}${this.def.name}${tierTag}`;
+  }
+
+  // A well-timed dash deflects an attack. Break the nearest shield first.
+  deflect(game) {
+    const sq = game.squad;
+    if (this.hp <= 0 || sq.x >= DIVIDER_X) return;
+    let shield;
+    for (const p of this.pylons) if (p.hp>0 && (!shield ||
+      dist2(sq.x,sq.y,p.x,p.y)<dist2(sq.x,sq.y,shield.x,shield.y))) shield=p;
+    if (!shield && this.invuln > 0) return;
+    const target = shield || this;
+    const hp=this.hp;
+    if (shield) shield.hp = 0;
+    else this.takeDamage(this.maxHp*.08, game);
+    this.returns++;
+    const dx = target.x - sq.x, dy = target.y - sq.y;
+    const len = Math.hypot(dx,dy) || 1;
+    game.beams.push({ x:sq.x, y:sq.y, dx:dx/len, dy:dy/len, len, width:19,
+      rgb:[.09,.82,1], coreRgb:[1,.98,.87], life:.27, maxLife:.27, rings:5 });
+    game.spawnRing(target.x,target.y,108,[.1,.94,1],.45);
+    game.addFloatText(target.x,target.y,128,shield?'SHIELD BROKEN':'COUNTER  −'+Math.round((hp-Math.max(0,this.hp))*100/this.maxHp)+'%', '#89ffff',21);
+    game.audio.deflect?.();
+    return true;
   }
 
   takeDamage(amt, game) {
-    if (this.invuln > 0) return 0;
-    const alivePylons = this.pylons.filter((p) => p.hp > 0).length;
-    const shieldMult = alivePylons > 0 ? 0.3 : 1.0;
-    const real = amt * shieldMult;
-    this.hp -= real;
+    if (this.invuln > 0 || this.hp <= 0) return 0;
+    const alivePylons = this.pylons.some(p => p.hp>0);
+    const shieldMult = alivePylons ? 0.3 : 1.0;
+    let real = amt * shieldMult;
+    // Survivors must keep landing hits to exploit an exposed core. Once
+    // isolated, even a depleted squad can finish the fight by staying alive.
+    if (this.exposed && !alivePylons && this.nextBreach <= 0 && real > 0) {
+      this.nextBreach = .135;
+      real += this.maxHp * .005;
+    }
+    // A core breach always plays all three attack suites, even with a high-crit build.
+    const before=this.hp;
+    this.hp = Math.max(0,this.hp-real);
+    if (this.finale && this.phase < 3) {
+      this.hp = Math.max(this.hp, this.maxHp * (this.phase===1 ? .659 : .329));
+    }
     this.flash = 0.08;
 
     // Phase shifts at 66% and 33% HP
@@ -558,12 +634,20 @@ export class Boss {
     } else if (this.phase === 2 && frac <= 0.33 && this.hp > 0) {
       this._enterPhase(3, game);
     }
-    return real;
+    return before-this.hp;
   }
 
   _enterPhase(p, game) {
     this.phase = p;
-    this.invuln = 0.9;
+    this.invuln = this.finale ? 1.6 : .9;
+    if (this.finale) {
+      this.atkCount=0;
+      this._doAttack(p===2?'pylons':'meteor',game);
+      game.showBanner(p===2?'SHIELD ARRAY':'FINAL ECLIPSE',p===2?'Destroy the pylons':'Watch the crossing beams','#ff7946');
+      if(p===3) {
+        for(const x of [35,605])game.addBeamHazard(x,340,640-x,790,1.4,this.dmg,.08,'Eclipse');
+      }
+    }
     game.audio.bossPhase();
     game.addShake(16);
     game.spawnRing(this.x, this.y, 180, this.def.color, 0.9);
@@ -580,9 +664,17 @@ export class Boss {
     if (this.flash > 0) this.flash = Math.max(0, this.flash - dt);
     if (this.invuln > 0) this.invuln = Math.max(0, this.invuln - dt);
 
+    this.nextBreach = Math.max(0,this.nextBreach-dt);
+    if (!game.spawnQueue.length && !game.enemies.length) this.isolated += dt;
+    if (!this.exposed && this.isolated >= 16) {
+      this.exposed = true;
+      game.showBanner('CORE EXPOSED','Keep hitting the boss','#68fff1');
+      game.audio.armorBreak?.(4);
+      for (const py of this.pylons) py.hp = 0;
+    }
     const freeze = game.powers.freeze > 0 ? 0.5 : 1.0;
     const phaseBoost = 1 + (this.phase - 1) * 0.25;
-    const cdMult = (this.affix ? this.affix.cdMult : 1) / phaseBoost;
+    const cdMult = (this.affix ? this.affix.cdMult : 1) / (phaseBoost * (this.apex ? 1.2 : 1));
 
     // Update orbiting shield pylons
     for (let i = this.pylons.length - 1; i >= 0; i--) {
@@ -593,7 +685,7 @@ export class Boss {
         continue;
       }
       py.ang += dt * 1.4;
-      py.x = this.x + Math.cos(py.ang) * 95;
+      py.x = clamp(this.x + Math.cos(py.ang) * 95,36,DIVIDER_X - DIVIDER_HALF_W - 24);
       py.y = this.y + Math.sin(py.ang) * 70;
     }
 
@@ -603,11 +695,6 @@ export class Boss {
       this.sweepAng += dt * 1.15 * freeze;
       const lx = this.x + Math.cos(this.sweepAng) * 900;
       const ly = this.y + Math.sin(this.sweepAng) * 900;
-      game.renderer.pushStreak(
-        (this.x + lx) * 0.5, (this.y + ly) * 0.5, 22,
-        Math.cos(this.sweepAng), Math.sin(this.sweepAng), 0,
-        12, 450, 1.0, 0.2, 0.45, 0.9
-      );
       // Point-to-segment distance check against squad
       const sq = game.squad;
       const ux = lx - this.x, uy = ly - this.y;
@@ -680,29 +767,33 @@ export class Boss {
 
     this.atkTimer -= dt * freeze;
     if (this.atkTimer <= 0) {
-      const atk = this.def.attacks[this.atkCount % this.def.attacks.length];
+      const attacks = this.finale
+        ? [['radial','summon','charge'],['sweepLaser','blinkSlash','missiles'],['spokes','meteor','vortex','spiral']][this.phase-1]
+        : this.def.attacks;
+      const atk = attacks[this.atkCount % attacks.length];
       this.atkCount++;
       this._doAttack(atk, game);
-      this.atkTimer = Math.max(0.75, (2.2 - Math.min(0.8, this.num * 0.08)) * cdMult);
+      if (this.state === 'fight' && atk!=='spiral') this.atkTimer = Math.max(0.75, (2.2 - Math.min(0.8, this.num * 0.08)) * cdMult);
       // Phase 3: layer a second, different attack on top (never a second charge/spiral, which take over the timer)
       if (this.phase >= 3 && this.state === 'fight') {
-        const combo = this.def.attacks.filter((a) => a !== atk && a !== 'charge' && a !== 'spiral');
+        const combo = attacks.filter((a) => a !== atk && a !== 'charge' && a !== 'spiral');
         if (combo.length > 0) this._doAttack(combo[this.atkCount % combo.length], game);
       }
     }
   }
 
   _doAttack(atk, game) {
-    const sq = game.squad;
+    const sq = game.squad, random=game.run.enemyRandom;
     const extra = this.affix && this.affix.extraHazards ? this.affix.extraHazards : 0;
 
+    game.audio.threat?.(atk, this.x / W * 2 - 1);
     switch (atk) {
       case 'slam':
       case 'meteor': {
         const count = (atk === 'meteor' ? 4 : 3) + this.phase + extra;
         for (let i = 0; i < count; i++) {
-          const hx = i === 0 ? sq.x : rand(60, W - 60);
-          const hy = i === 0 ? sq.y : rand(VIEW_H * 0.42, VIEW_H - 70);
+          const hx = i === 0 ? sq.x : random(60, W - 60);
+          const hy = i === 0 ? sq.y : random(VIEW_H * 0.42, VIEW_H - 70);
           game.addCircleHazard(hx, hy, 78, 1.05, this.dmg * 1.4, false);
         }
         break;
@@ -717,11 +808,11 @@ export class Boss {
       }
       case 'summon':
       case 'brood': {
-        const kind = atk === 'brood' ? 'runner' : pick(['zombie', 'runner', 'tank']);
+        const kind = atk === 'brood' ? 'runner' : ['zombie','runner','tank'][Math.floor(random()*3)];
         const n = 4 + this.phase * 2;
         for (let i = 0; i < n; i++) {
-          const ex = clamp(this.x + rand(-130, 130), 30, W - 30);
-          game.enemies.push(new Enemy(kind, ex, this.y + rand(20, 60), game.diff));
+          const ex = clamp(this.x + random(-130, 130), 30, W - 30);
+          game.enemies.push(new Enemy(kind, ex, this.y + random(20, 60), game.diff, random));
         }
         game.spawnRing(this.x, this.y, 95, this.def.color, 0.75);
         break;
@@ -738,7 +829,7 @@ export class Boss {
       }
       case 'acid': {
         for (let i = 0; i < 3 + extra; i++) {
-          game.addCircleHazard(rand(60, W - 60), rand(VIEW_H * 0.44, VIEW_H - 80), 84, 1.15, this.dmg, true, 0.05, 'Acid pools');
+          game.addCircleHazard(random(60, W - 60), random(VIEW_H * 0.44, VIEW_H - 80), 84, 1.15, this.dmg, true, 0.05, 'Acid pools');
         }
         break;
       }
@@ -769,7 +860,7 @@ export class Boss {
         break;
       }
       case 'blinkSlash': {
-        this.x = rand(85, 310);
+        this.x = random(85, 310);
         game.spawnRing(this.x, this.y, 90, [0.5, 0.35, 1.0], 0.8);
         game.addBeamHazard(this.x, this.y, sq.x, sq.y + 80, 0.75, this.dmg * 1.35, 0.06, 'Boss blink slash');
         break;
@@ -784,7 +875,7 @@ export class Boss {
         break;
       }
       case 'pylons': {
-        if (this.pylons.length === 0) {
+        if (!this.exposed && this.pylons.length === 0) {
           for (let i = 0; i < 3; i++) {
             this.pylons.push({
               ang: (i / 3) * Math.PI * 2,
@@ -813,21 +904,25 @@ export class Boss {
     const b = hit ? 1.0 : c[2];
     const em = hit ? 2.8 : this.invuln > 0 ? 1.8 : 0.45;
 
-    const s = this.mega ? 96 : 78;
+    const s = this.finale ? 162 : this.mega ? 138 : 112;
+    if (this.sweepTimer>0) {
+      const dx=Math.cos(this.sweepAng),dy=Math.sin(this.sweepAng);
+      renderer.pushStreak(this.x+dx*450,this.y+dy*450,22,dx,dy,0,32,455,1,.05,.08,1);
+      renderer.pushStreak(this.x+dx*450,this.y+dy*450,23,dx,dy,0,9,457,1,.7,.45,1);
+    }
     const stride = game.time * 5.2;
     const bob = Math.abs(Math.sin(stride)) * 4.5;
     const sway = Math.sin(stride) * 0.06;
     const rot = Math.atan2(game.squad.x - this.x, game.squad.y - this.y) * 0.45;
     const surfH = renderer.getSurfaceHeight ? renderer.getSurfaceHeight(this.x, this.y) : 0;
 
-    // Giant Armored Shield Boss Knight
     renderer.pushMesh(
-      'boss_knight',
+      'guardian_'+this.kind,
       this.x, this.y, surfH + bob,
       s, s * 1.25, s,
       rot,
       r, g, b, a, em,
-      0, sway
+      0, sway, Math.sin(stride)*.57
     );
 
     // Shield Pylons
@@ -881,9 +976,9 @@ class GateSlot {
     if (this.weapon) {
       const w = WEAPON_MAP[this.weapon];
       if (game.weaponId === this.weapon) {
-        return `${w.name} +${1 + this.tier} MK`;
+        return `${w.name} +${1 + Math.floor(this.tier/2)} MK`;
       }
-      return this.tier > 0 ? `${w.name} +${this.tier} MK` : w.name;
+      return this.tier >= 2 ? `${w.name} +${Math.floor(this.tier/2)} MK` : w.name;
     }
     return this.def.label(game, this.getMag(game), this.tier);
   }
@@ -895,6 +990,7 @@ class GateSlot {
     if (this.charge >= this.chargeReq) {
       this.charge -= this.chargeReq;
       this.tier++;
+      if (!this.upgraded && game.run) { game.run.upgraded++; this.upgraded = true; }
       this.chargeReq *= 2.15;
       let rarUp = false;
       if (this.tier % 3 === 0 && this.rar < Math.min(RARITIES.length - 1, this.baseRar + 2)) {
@@ -920,7 +1016,7 @@ class GateSlot {
       } else {
         const oldWeapon = game.weaponId;
         remapStatsForWeapon(game.stats, oldWeapon, this.weapon);
-        game.weaponId = this.weapon;
+        game.equipWeapon(this.weapon,true);
         game.weaponRar = Math.max(game.weaponRar, this.rar);
         game.weaponMk = Math.max(game.weaponMk + Math.floor(this.tier / 2), 1 + Math.floor(this.tier / 2));
         game.freshArsenal = 6.0;
@@ -951,10 +1047,10 @@ export class GatePair {
         return true;
       });
       const chosenPool = pool.length ? pool : GATE_TYPES;
-      def = weightedPick(chosenPool, (t) => t.w);
+      def = weightedPick(chosenPool, (t) => t.w, game.run?.gateRng);
     }
-    const rar = rollRarity(wave, minRar, game.stats.luck);
-    const req = Math.max(520, game.estimateDps() * 4 * 4.0);
+    const rar = rollRarity(wave, minRar, game.stats.luck, game.run?.gateRng);
+    const req = Math.max(520, game._buildDps() * 4 * 3.2);
 
     this.slot = new GateSlot(def, rar, wave, game.stats.gateStartTier);
     this.slot.chargeReq = req;
@@ -969,6 +1065,7 @@ export class GatePair {
     // Collect upgrade/weapon only if squad enters the right-side gate
     if (!this.slot.claimed && this.y >= game.squad.y - 24 && this.y <= game.squad.y + 38) {
       if (game.squad.x >= DIVIDER_X) {
+        this.slot.claimLabel = this.slot.getLabel(game);
         this.slot.apply(game);
         this.done = true;
         return this.slot;
@@ -1001,7 +1098,7 @@ export class GatePair {
     renderer.pushMesh('gate_post', this.x2, this.y, 0, 12, 84, 12, 0, postCol[0], postCol[1], postCol[2], a, postEm);
 
     if (renderer.pushGate) {
-      const opacity = rar.darkCore ? 0.95 : 0.86;
+      const opacity = rar.darkCore ? 0.65 : 0.36;
       renderer.pushGate(this.x1, this.x2, this.y, 0, 78, col[0], col[1], col[2], opacity * a);
     }
 
@@ -1118,8 +1215,8 @@ export class Pickup {
     if (this.age > 0.10 || this.kind === 'power' || d2 < 200 * 200) {
       const d = Math.sqrt(d2) || 1;
       const spd = this.kind === 'power' ? 1350 : Math.min(1650, 850 + this.age * 1100);
-      this.x += (dx / d) * spd * dt;
-      this.y += (dy / d) * spd * dt;
+      this.x += (dx / d) * Math.min(d, spd * dt);
+      this.y += (dy / d) * Math.min(d, spd * dt);
     } else {
       this.y += 20 * dt;
     }

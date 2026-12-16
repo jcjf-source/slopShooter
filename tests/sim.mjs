@@ -12,6 +12,9 @@ globalThis.localStorage = {
 import { Game } from '../src/game.js';
 import { GatePair, Enemy } from '../src/entities.js';
 import { WEAPONS } from '../src/data.js';
+import { randomStream } from '../src/operations.js';
+
+Math.random=randomStream('simulation');
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
@@ -148,8 +151,10 @@ async function runTests() {
     console.log(`✓ Test 2 (6 Weapons & VFX): All 6 unique wep_* gate models + 3D proj_rocket + beams verified`);
   }
 
-  // Test 3: Balance & Performance — AFK squad faces real pressure while active play stays silky fast
+  // Fix the seed of this benchmark independently of the tests above it.
+  // tests/idle.mjs samples a much larger spread of encounters and frame rates.
   {
+    Math.random=randomStream('idle/0');
     const { renderer, overlay, audio, ui, input } = createMocks();
     const game = new Game(renderer, overlay, audio, ui);
     game.autoAim = true;

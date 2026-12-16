@@ -1,5 +1,5 @@
-import { fmtNum, W, clamp } from './utils.js';
-import { RARITIES, CAT_COLOR, POWERUPS, WEAPON_MAP, getStatSynergy } from './data.js';
+import { fmtNum, W, clamp, DIVIDER_X } from './utils.js';
+import { RARITIES, POWERUPS, getStatSynergy } from './data.js';
 
 // Crisp 2D Canvas overlay synchronized with WebGL2 projection:
 // Renders shootable Gate holographic banners, floating damage numbers, ground telegraphs,
@@ -12,10 +12,12 @@ export class UIOverlay {
     this.dpr = 1;
     this.w = 1;
     this.h = 1;
+    this.blocks=[];
   }
 
   resize(cssWidth, cssHeight) {
-    this.dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+    this.dpr = Math.min(window.devicePixelRatio || 1, Math.max(1,Math.min(2,Math.sqrt(1650000/(cssWidth*cssHeight)))));
+    this.small=cssWidth<=740||cssHeight<=535;
     this.w = Math.max(1, cssWidth);
     this.h = Math.max(1, cssHeight);
     this.canvas.width = Math.floor(this.w * this.dpr);
@@ -29,34 +31,71 @@ export class UIOverlay {
 
     if (game.state === 'menu') return;
 
-    // 1. Ground telegraphs (hazards, sniper beams, sweeping boss lasers)
-    this._drawHazards(ctx, game);
-
-    // 2. Shoot-to-Upgrade Gate Frames & Evolution Bars
-    for (const gp of game.gates) {
-      this._drawGatePair(ctx, gp, game);
-    }
-
-    // 3. Elite / Boss / Shield Pylon world health bars & squad headcount badge
+    if (game.dangerLevel > 0.02) this._drawDangerVignette(ctx, game);
+    this.blocks.length=0;
+    // The nearest gate always takes priority when the labels would collide.
+    this.gateTop = this.h-(this.small && this.h>535?115:7);
+    for (const gp of game.gates) this._drawGatePair(ctx, gp, game);
     this._drawWorldBars(ctx, game);
-
-    // 4. Floating damage numbers & callouts
+    if(game.run.flank)this._drawFlank(ctx,game.run.flank);
+    this._drawRelay(ctx,game);
     this._drawFloatTexts(ctx, game);
+    this._drawHazards(ctx, game);
+    this._drawIncoming(ctx, game);
 
     // 5. Aim reticle (desktop) or touch joystick
-    if (input.touch.active) {
-      this._drawJoystick(ctx, input.touch);
-    } else if (game.state === 'playing' && !game.autoAim) {
-      this._drawReticle(ctx, game);
-    }
+    if(input.touch.active)this._drawJoystick(ctx,input.touch);
+    if(input.aimStick?.active)this._drawJoystick(ctx,input.aimStick,true);
+    if(game.state==='playing' && (!game.autoAim||game.manualStick))this._drawReticle(ctx,game);
 
-    // 6. Red screen-edge vignette that scales with recent squad losses
-    if (game.dangerLevel > 0.02) this._drawDangerVignette(ctx, game);
+    if (!this.small && this.w>1020 && !game.range) this._drawRadar(ctx,game);
+  }
 
-    // 7. Tactical Radar (bottom-right)
-    if (game.state === 'playing' || game.state === 'paused') {
-      this._drawRadar(ctx, game);
+  _drawIncoming(ctx, game) {
+    const sq=game.squad;
+    const canDash=sq.dashCd<=0 && game.dashWindow();
+    if(!canDash && !game.enemyBullets.length)return;
+    // Batch paths instead of a draw call per projectile. A dark perimeter
+    // separates the red warning from even the brightest beam and muzzle flash.
+    const r=this.renderer;
+    ctx.save();
+    ctx.beginPath();
+    for (const eb of game.enemyBullets) {
+      const p=r.project(eb.x,eb.y,18);
+      if(!p.visible || eb.y<-210)continue;
+      const size=Math.max(this.small?3.25:3.75, p.s*eb.size*.94);
+      ctx.moveTo(p.x+size,p.y);
+      ctx.arc(p.x,p.y,size,0,Math.PI*2);
     }
+    ctx.strokeStyle='#390923';
+    ctx.lineWidth=this.small?2.9:4;
+    ctx.stroke();
+    ctx.strokeStyle='#ff3058';
+    ctx.lineWidth=this.small?1.6:2.4;
+    ctx.stroke();
+    ctx.fillStyle='#ff3458';ctx.fill();
+    ctx.beginPath();
+    for (const eb of game.enemyBullets) {
+      const p=r.project(eb.x,eb.y,18);
+      if(!p.visible || eb.y<-210)continue;
+      const size=Math.max(this.small?1.58:1.88, p.s*eb.size*.51);
+      ctx.moveTo(p.x+size,p.y);
+      ctx.arc(p.x,p.y,size,0,Math.PI*2);
+    }
+    ctx.fillStyle='#fff4c5';ctx.fill();
+    if(canDash) {
+      const p=r.project(sq.x,sq.y,18);
+      const rad=Math.max(23,p.s*60);
+      ctx.beginPath();
+      for(let i=0;i<4;i++){
+        const a=Math.PI*.5*i+.46;
+        ctx.moveTo(p.x+Math.cos(a)*rad,p.y+Math.sin(a)*rad);
+        ctx.arc(p.x,p.y,rad,a,a+.65);
+      }
+      ctx.lineWidth=5;ctx.strokeStyle='#091c28';ctx.stroke();
+      ctx.lineWidth=2.5;ctx.strokeStyle='#80fff0';ctx.stroke();
+    }
+    ctx.restore();
   }
 
   _drawDangerVignette(ctx, game) {
@@ -71,166 +110,264 @@ export class UIOverlay {
     ctx.restore();
   }
 
-  _drawHazards(ctx, game) {
-    const r = this.renderer;
-    for (const hz of game.hazards) {
-      if (hz.kind === 'beam') {
-        const a = r.project(hz.x1, hz.y1, 6);
-        const b = r.project(hz.x2, hz.y2, 6);
-        if (!a.visible && !b.visible) continue;
-        const p = clamp(1 - hz.t / hz.dur, 0, 1);
-        ctx.save();
-        ctx.strokeStyle = hz.active ? '#ff2a55' : `rgba(255,60,100,${0.35 + 0.55 * p})`;
-        ctx.lineWidth = hz.active ? Math.max(4, 14 * a.s) : Math.max(1.5, 4 * a.s);
-        if (!hz.active) ctx.setLineDash([8, 6]);
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        ctx.restore();
-        continue;
-      }
-
-      const p = r.project(hz.x, hz.y, 1);
-      if (!p.visible) continue;
-      const prog = clamp(1 - hz.t / hz.dur, 0, 1);
-      const radPx = hz.r * p.s * 0.92;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.scale(1, 0.52);
-      ctx.fillStyle = hz.acid ? 'rgba(180,40,255,0.22)' : `rgba(255,40,70,${0.14 + 0.28 * prog})`;
-      ctx.beginPath();
-      ctx.arc(0, 0, radPx, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = hz.acid ? '#d04bff' : '#ff3858';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, radPx, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Inner expanding timer ring
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(0, 0, radPx * prog, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+  // Project the actual footprint. A fixed screen ellipse would make the
+  // edge of a dodge unreliable after changing the aspect ratio or field of view.
+  _circle(ctx,x,y,radius,end=1) {
+    ctx.beginPath();
+    const points=Math.max(4,Math.ceil(36*end));
+    for(let i=0;i<=points;i++){
+      const a=(i/points*end-.25)*Math.PI*2;
+      const p=this.renderer.project(x+Math.cos(a)*radius,y+Math.sin(a)*radius,1);
+      if(!i)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
     }
+    if(end===1)ctx.closePath();
   }
 
-  _drawGatePair(ctx, gp, game) {
-    const r = this.renderer;
-    const g = gp.slot;
-    if (!g || g.claimed || gp.y < -520) return;
-
-    const pTop = r.project(gp.cx, gp.y, 78);
-    const pBot = r.project(gp.cx, gp.y, 4);
-    const pL = r.project(gp.x1, gp.y, 38);
-    const pR = r.project(gp.x2, gp.y, 38);
-    if (!pTop.visible && !pBot.visible) return;
-
-    const boxW = Math.max(85, Math.abs(pR.x - pL.x));
-    const midX = (pL.x + pR.x) * 0.5;
-    const midY = (pTop.y + pBot.y) * 0.54;
-
-    const rar = RARITIES[clamp(g.rar, 0, RARITIES.length - 1)];
-    const wObj = g.weapon ? WEAPON_MAP[g.weapon] : null;
-    // Always color gate badge & charge bar by RARITY (Common -> Rare -> Epic -> Legendary -> Mythic -> Cosmic -> Singularity)
-    const col = rar.color;
-
+  _drawHazards(ctx,game) {
+    const r=this.renderer;
     ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    // Compact rarity/evo pill above the main number (zero shadowBlur for 60fps in Firefox)
-    const tagFs = boxW < 120 ? 10 : 12;
-    ctx.font = tagFs === 10 ? '900 10px system-ui,sans-serif' : '900 12px system-ui,sans-serif';
-    const tierTag = g.tier > 0 ? ` · +${g.tier}` : '';
-    const prefix = wObj ? 'WEAPON · ' : '';
-    const tagTxt = `${prefix}${rar.name.toUpperCase()}${tierTag}`;
-    if (rar.glowEffect) {
-      // Extra outer halo stroke for Fabled (red), Cosmic (purple), and Singularity (silver/black)
-      ctx.lineWidth = 6.5;
-      ctx.strokeStyle = rar.darkCore ? 'rgba(220, 234, 250, 0.65)' : col;
-      ctx.strokeText(tagTxt, midX, pTop.y + tagFs * 0.8);
+    for (const hz of game.hazards) {
+      const p=clamp(1-hz.t/hz.dur,0,1);
+      const color=hz.acid?'#df7bff':'#ff4454';
+      ctx.fillStyle=color;
+      ctx.strokeStyle=color;
+      ctx.globalAlpha=.15+.23*p;
+      if (hz.kind==='beam') {
+        const angle=Math.atan2(hz.y2-hz.y1,hz.x2-hz.x1);
+        const x=Math.sin(angle)*26, y=-Math.cos(angle)*26;
+        const a=r.project(hz.x1,hz.y1,3),b=r.project(hz.x2,hz.y2,3);
+        ctx.beginPath();
+        for(const [i,j] of [[hz.x1+x,hz.y1+y],[hz.x2+x,hz.y2+y],[hz.x2-x,hz.y2-y],[hz.x1-x,hz.y1-y]]) {
+          const q=r.project(i,j,3);
+          ctx.lineTo(q.x,q.y);
+        }
+        ctx.closePath();ctx.fill();
+        ctx.globalAlpha=.9;
+        ctx.lineWidth=1.5;
+        ctx.stroke();
+        ctx.strokeStyle='#fff3df';
+        ctx.lineWidth=1.5+p*1.8;
+        ctx.setLineDash([9,6]);
+        ctx.beginPath();ctx.moveTo(a.x,a.y);
+        ctx.lineTo(a.x+(b.x-a.x)*p,a.y+(b.y-a.y)*p);
+        ctx.stroke();ctx.setLineDash([]);
+      } else {
+        const q=r.project(hz.x,hz.y,2);
+        if(!q.visible)continue;
+        const radius=hz.r+18;
+        this._circle(ctx,hz.x,hz.y,radius);
+        ctx.fill();
+        ctx.globalAlpha=1;
+        ctx.lineWidth=2.5;
+        ctx.stroke();
+        this._circle(ctx,hz.x,hz.y,radius*p);
+        ctx.strokeStyle='#ffefdb';ctx.lineWidth=1.5;ctx.stroke();
+        if(p>.66){
+          ctx.font='900 20px Barlow';
+          ctx.textAlign='center';
+          ctx.fillStyle='#fff7e5';
+          ctx.fillText('!',q.x,q.y+6);
+        }
+      }
     }
-    ctx.lineWidth = 3.5;
-    ctx.strokeStyle = rar.darkCore ? 'rgba(4, 5, 8, 0.98)' : 'rgba(8, 18, 36, 0.92)';
-    ctx.strokeText(tagTxt, midX, pTop.y + tagFs * 0.8);
-    ctx.fillStyle = col;
-    ctx.fillText(tagTxt, midX, pTop.y + tagFs * 0.8);
+    ctx.restore();
+  }
 
-    // Bold arcade main bonus label directly over the 3D translucent curtain
-    const mainFs = boxW < 115 ? 16 : boxW < 165 ? 22 : 28;
-    ctx.font = mainFs === 16 ? '900 16px system-ui,sans-serif' : mainFs === 22 ? '900 22px system-ui,sans-serif' : '900 28px system-ui,sans-serif';
-    ctx.lineWidth = mainFs >= 22 ? 5 : 4;
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(10, 22, 46, 0.94)';
-    const label = g.getLabel(game);
-    ctx.strokeText(label, midX, midY);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(label, midX, midY);
+  _plate(ctx,x,y,w,h,col) {
+    const a=x-w/2,b=x+w/2,c=y-h/2,d=y+h/2;
+    ctx.beginPath();
+    ctx.moveTo(a,c+5);ctx.lineTo(a+5,c);ctx.lineTo(b,c);
+    ctx.lineTo(b,d-5);ctx.lineTo(b-5,d);ctx.lineTo(a,d);ctx.closePath();
+    ctx.fillStyle='#04111cee';ctx.fill();
+    ctx.strokeStyle=col;ctx.lineWidth=1;ctx.stroke();
+  }
 
-    const syn = !wObj && g.def ? getStatSynergy(game.weaponId, g.def.id) : null;
-    if (syn === 'best') {
-      ctx.font = '900 12px system-ui,sans-serif';
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = 'rgba(0,0,0,0.92)';
-      ctx.strokeText('★ GREAT SYNERGY', midX, midY + mainFs * 0.68);
-      ctx.fillStyle = '#4dff9a';
-      ctx.fillText('★ GREAT SYNERGY', midX, midY + mainFs * 0.68);
-    } else if (syn === 'nerf') {
-      ctx.font = '900 12px system-ui,sans-serif';
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = 'rgba(0,0,0,0.95)';
-      ctx.strokeText('⚠ NERFS WEAPON', midX, midY + mainFs * 0.68);
-      ctx.fillStyle = '#ff5268';
-      ctx.fillText('⚠ NERFS WEAPON', midX, midY + mainFs * 0.68);
-    } else if (g.sub) {
-      ctx.font = '800 11px system-ui,sans-serif';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-      ctx.strokeText(g.sub, midX, midY + mainFs * 0.68);
-      ctx.fillStyle = '#e8f6ff';
-      ctx.fillText(g.sub, midX, midY + mainFs * 0.68);
+  // Place tactical information first, then fit rewards and numbers in the
+  // remaining space. Only projected labels participate in this small list.
+  _reserve(x,y,w,h,force=false) {
+    const b=this.blocks,hw=w*.5,hh=h*.5;
+    if(!force){
+      if(y<hh+4||y+hh>this.h-4)return false;
+      for(let i=0;i<b.length;i+=4) {
+        if(Math.abs(b[i]-x)<hw+b[i+2]+3 && Math.abs(b[i+1]-y)<hh+b[i+3]+3)return false;
+      }
     }
+    b.push(x,y,hw,hh);
+    return true;
+  }
 
-    // Slim shoot-to-upgrade progress bar along the bottom edge
-    const barW = boxW * 0.78;
-    const barY = pBot.y - 4;
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.fillRect(midX - barW * 0.5, barY, barW, 4);
-    ctx.fillStyle = col;
-    ctx.fillRect(midX - barW * 0.5, barY, barW * clamp(g.charge / g.chargeReq, 0, 1), 4);
+  _drawFlank(ctx,f){
+    if(f.stage==='waiting')return;
+    const pending=f.stage==='warning',done=f.stage==='cleared';
+    const color=done?'#72ffd1':'#ffb477';
+    const label=done?'CLEAR   +2 MK':(pending?f.group.name.toUpperCase()+' IN  ':'FLANK ×'+f.left+'   ')+Math.max(0,f.t).toFixed(1)+'s';
+    const p=this.renderer.project(f.x,f.y,pending?89:76);
+    ctx.save();
+    if(pending){
+      this._circle(ctx,f.x,f.y,78);
+      ctx.fillStyle='rgba(255,85,24,.25)';ctx.fill();
+      ctx.strokeStyle='#ff6f3a';ctx.lineWidth=2;
+      ctx.setLineDash([5,6]);ctx.stroke();ctx.setLineDash([]);
+    } else if(!done) {
+      ctx.beginPath();
+      for(const e of f.targets){
+        if(e.hp<=0)continue;
+        const q=this.renderer.project(e.x,e.y,e.scaleY+13);
+        ctx.moveTo(q.x-4,q.y-5);ctx.lineTo(q.x+4,q.y-5);ctx.lineTo(q.x,q.y+1);ctx.closePath();
+      }
+      ctx.strokeStyle='#471227';ctx.lineWidth=2;ctx.stroke();
+      ctx.fillStyle='#ffd395';ctx.fill();
+    }
+    ctx.font='900 '+(this.small?12:15)+'px Barlow';
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    const w=ctx.measureText(label).width+19;
+    const x=clamp(p.x,w/2+5,this.w-w/2-5);
+    let y=p.y-15;
+    for(let j=0;j<3;j++,y-=23){
+      if(this._reserve(x,y,w,22)){
+        this._plate(ctx,x,y,w,22,color);
+        ctx.fillStyle=color;ctx.fillText(label,x,y);
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawRelay(ctx,game) {
+    const a=game.run.link;
+    if(!a || a.t<=0)return;
+    const p=this.renderer.project(a.x,a.y,1);
+    const q=this.renderer.project(a.x,a.y-a.radius,1);
+    const col=a.bonus.color;
+    ctx.save();
+    ctx.globalAlpha=a.inside?.28:.12;
+    ctx.fillStyle=col;
+    this._circle(ctx,a.x,a.y,a.radius);
+    ctx.fill();
+    ctx.globalAlpha=1;ctx.strokeStyle=col;ctx.lineWidth=2;
+    ctx.setLineDash([8,5]);ctx.stroke();ctx.setLineDash([]);
+    if(a.progress>0) {
+      this._circle(ctx,a.x,a.y,a.radius,a.progress);
+      ctx.lineWidth=5;ctx.strokeStyle='#fff';ctx.stroke();
+    }
+    if(!a.inside && this._reserve(p.x,p.y,22,22)){
+      ctx.translate(p.x,p.y);ctx.rotate(Math.PI/4);
+      ctx.fillStyle=col;
+      ctx.fillRect(-5,-5,10,10);
+      ctx.strokeRect(-9,-9,18,18);
+    }
+    ctx.restore();
+    ctx.save();
+    const label=(a.inside?'HOLD  '+Math.floor(a.progress*100)+'%':a.bonus.reward.toUpperCase()+'  '+Math.ceil(a.duration-a.t)+'s');
+    ctx.font='800 '+(this.small?12:14)+'px Barlow';
+    const w=ctx.measureText(label).width+20;
+    const x=clamp(p.x,w*.5+5,this.w-w*.5-5);
+    let y=q.y-(a.inside?29:13);
+    if(!this._reserve(x,y,w,21)){
+      const lower=this.renderer.project(a.x,a.y+a.radius,1).y+15;
+      const bottom=this.h-(this.h>535?(this.small?145:125):62);
+      if(lower<=bottom && this._reserve(x,lower,w,21))y=lower;
+      else {
+        let found=false;
+        for(let i=0;i<4;i++) {
+          y-=22;
+          if(this._reserve(x,y,w,21)){found=true;break;}
+        }
+        if(!found){ctx.restore();return;}
+      }
+      ctx.strokeStyle=col;ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x,p.y+(y>p.y?12:-12));ctx.stroke();
+    }
+    this._plate(ctx,x,y,w,21,col);
+    ctx.fillStyle=col;ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(label,x,y);
+    ctx.restore();
+  }
+
+  _drawGatePair(ctx,gp,game){
+    const g=gp.slot, r=this.renderer;
+    if(!g||g.claimed||gp.y<-600||gp.y>game.squad.y+48)return;
+    const p=r.project(gp.cx,gp.y,43);
+    const foot=r.project(gp.cx,gp.y,1);
+    const l=r.project(gp.x1,gp.y,42);
+    const width=Math.abs(p.x-l.x)*2;
+    const near=gp.y>50;
+    const tiny=this.h<=535;
+    const detail=near&&!tiny;
+    const h=detail?(this.small?51:61):tiny?(near?34:20):34;
+    const w=clamp(width*.9,tiny?86:this.small?94:108,this.small?131:184);
+    const x=clamp(p.x,w/2+7,this.w-w/2-7);
+    let y=Math.min(this.gateTop-h/2,p.y);
+    if(foot.y>this.h+36||y<60||p.y-y>h*.8)return;
+    this.gateTop=y-h/2-5;
+    this._reserve(x,y,w,h,true);
+    const rar=RARITIES[g.rar], col=rar.color;
+    const boost=g.weapon||game.range?null:getStatSynergy(game.weaponId,g.def.id);
+    const charging=game.squad.x>=DIVIDER_X && gp.y<game.squad.y;
+    const active=g.flash>0 || (charging&&near);
+    const legend=(g.weapon?'SWAP':'SHOOT TO UPGRADE');
+    let sub=g.weapon===game.weaponId?'POWER UP':g.weapon?g.sub:legend;
+    if(boost==='best')sub='SYNERGY';
+    if(boost==='nerf')sub='WEAK MATCH';
+    if(game.range)sub=charging?'CHARGING':'CROSS RIGHT TO TEST';
+    ctx.save();
+    ctx.globalAlpha=clamp((gp.y+600)/155,.12,1);
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    this._plate(ctx,x,y,w,h,active?'#68ffff':col);
+    const left=x-w*.5, top=y-h*.5;
+    if(detail||!tiny||near) {
+      ctx.fillStyle=col;
+      ctx.font='800 '+(detail&&!this.small?13:10)+'px Barlow';
+      const tier=g.tier?'  +'+g.tier:'';
+      const kind=detail&&g.weapon?'KIT  /  ':'';
+      ctx.fillText(kind+rar.name.toUpperCase()+tier,x,top+(detail&&!this.small?11:8),w-12);
+    }
+    ctx.fillStyle='#fff9ed';
+    ctx.font='900 '+(detail?(this.small?17:22):tiny?13:15)+'px Barlow';
+    ctx.fillText(g.getLabel(game).toUpperCase(),x,y+(detail?0:tiny&&!near?0:6),w-11);
+    if(detail){
+      ctx.font='800 '+(this.small?10:12)+'px Barlow';
+      ctx.fillStyle=boost==='best'?'#65ffc1':boost==='nerf'?'#ff7468':'#a5c9d9';
+      ctx.fillText(sub.toUpperCase(),x,top+h-(this.small?10:12),w-12);
+    }
+    if(g.charge>0||active){
+      ctx.fillStyle='#031119';
+      ctx.fillRect(left+4,top+h-3,w-8,4);
+      ctx.fillStyle='#77fafa';
+      ctx.fillRect(left+4,top+h-3,(w-8)*clamp(g.charge/g.chargeReq,0,1),4);
+    }
     ctx.restore();
   }
 
   _drawWorldBars(ctx, game) {
     const r = this.renderer;
-    // Squad floating count & shield indicator
-    const sp = r.project(game.squad.x, game.squad.y, 58);
-    if (sp.visible) {
+    const sp=r.project(game.squad.x,game.squad.y,64);
+    if(sp.visible){
       ctx.save();
-      ctx.textAlign = 'center';
-      ctx.font = '900 13px system-ui,sans-serif';
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-      ctx.lineWidth = 3;
-      const label = `⚔ ${fmtNum(game.squad.count)}`;
-      ctx.strokeText(label, sp.x, sp.y);
-      ctx.fillText(label, sp.x, sp.y);
+      const stand=game.lastStand>0;
+      const label=stand?'DASH NOW':'× '+fmtNum(game.squad.count);
+      const col=stand?'#ffe07d':game.powers.shield>0?'#7af4fb':'#f0faef';
+      ctx.font='900 '+(this.small?13:16)+'px Barlow';
+      const width=ctx.measureText(label).width+16;
+      this._reserve(sp.x,sp.y-8,width,19,true);
+      this._plate(ctx,sp.x,sp.y-8,width,19,col);
+      ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=col;
+      ctx.fillText(label,sp.x,sp.y-8);
       ctx.restore();
     }
 
-    // Elite / Tank / Colossus HP bars
+    // Only mark a handful of wounded heavy units nearest the squad.
+    let budget=this.small?6:14;
     for (const e of game.enemies) {
       const isCol = !!(e.def && e.def.colossus);
       if (!isCol && !e.elite && e.kind !== 'tank' && e.kind !== 'summoner') continue;
-      if (e.y < (isCol ? -980 : -360)) continue;
+      if (!isCol && (budget<=0 || (e.hp>=e.maxHp && !e.chargeTelegraph)))continue;
+      if (e.y < (isCol ? -980 : -50)) continue;
+      if (!isCol)budget--;
       const p = r.project(e.x, e.y, e.scaleY + (isCol ? 18 : 14));
       if (!p.visible) continue;
-      const w = isCol ? clamp(96 * p.s, 54, 124) : clamp(44 * p.s, 22, 64);
+      const w = isCol ? clamp(96 * p.s, 71, 124) : clamp(44 * p.s, 22, 64);
+      if(isCol && !this._reserve(p.x,p.y-3,Math.max(w,94),26))continue;
       const h = isCol ? 8 : 4;
       const frac = clamp(e.hp / e.maxHp, 0, 1);
       ctx.fillStyle = 'rgba(0,0,0,0.82)';
@@ -238,19 +375,28 @@ export class UIOverlay {
       ctx.fillStyle = isCol ? '#ff4d2e' : e.elite ? '#ff3868' : '#ff952b';
       ctx.fillRect(p.x - w * 0.5, p.y, w * frac, h);
       if (isCol) {
-        const shielded = e.y < -820;
+        const shielded = e.entering;
+        if(!shielded) {
+          ctx.fillStyle='#0b0b13';
+          for(let j=1;j<5;j++)ctx.fillRect(p.x+w*(j/5-.5)-1,p.y,2,h);
+        }
         ctx.strokeStyle = shielded ? '#d066ff' : '#ffe37a';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(p.x - w * 0.5 - 1, p.y - 1, w + 2, h + 2);
         ctx.fillStyle = shielded ? '#e5b8ff' : '#ffe37a';
-        ctx.font = '900 11px system-ui,sans-serif';
+        ctx.font = '900 12px Barlow';
         ctx.textAlign = 'center';
-        ctx.fillText(shielded ? `COLOSSUS · RIFT SHIELD` : `COLOSSUS · ${fmtNum(Math.max(0, e.hp))}`, p.x, p.y - 5);
+        ctx.strokeStyle='#170a0b';
+        ctx.lineWidth=3;
+        const name=shielded?'RIFT SHIELD':e.breakStage===4?'MELTDOWN  2×':
+          e.breakStage?'CORE  '+(1+.25*e.breakStage)+'× DMG':'COLOSSUS';
+        ctx.strokeText(name,p.x,p.y-5);
+        ctx.fillText(name,p.x,p.y-5);
       } else if (e.chargeTelegraph > 0) {
         ctx.fillStyle = '#ffd23f';
-        ctx.font = '900 16px system-ui,sans-serif';
+        ctx.font = '900 16px Barlow';
         ctx.textAlign = 'center';
-        ctx.fillText('⚠', p.x, p.y - 6);
+        ctx.fillText('!', p.x, p.y - 6);
       }
     }
 
@@ -259,10 +405,13 @@ export class UIOverlay {
       if (pk.kind !== 'power' || pk.y < -420) continue;
       const p = r.project(pk.x, pk.y, 34);
       if (!p.visible) continue;
+      if(!this._reserve(p.x,p.y-5,75,15))continue;
       const pw = POWERUPS[pk.pwIdx];
       ctx.save();
       ctx.textAlign = 'center';
-      ctx.font = '800 11px system-ui,sans-serif';
+      ctx.font = '800 13px Barlow';
+      ctx.strokeStyle='#061721'; ctx.lineWidth=3;
+      ctx.strokeText(pw.name,p.x,p.y);
       ctx.fillStyle = pw.color;
       ctx.fillText(pw.name, p.x, p.y);
       ctx.restore();
@@ -292,24 +441,45 @@ export class UIOverlay {
     ctx.strokeStyle = 'rgba(0,0,0,0.85)';
     ctx.lineWidth = 2.5;
     let lastFont = '';
-    for (let i = 0; i < fts.length; i++) {
+    let notices=0;
+    // Keep the newest number in a cluster, leaving space between glyphs.
+    const compact=this.small;
+    for (let i = fts.length-1; i >= 0; i--) {
       const ft = fts[i];
       const p = r.project(ft.x, ft.y, ft.z);
       if (!p.visible) continue;
       const alpha = clamp(ft.life / ft.maxLife, 0, 1);
       ctx.globalAlpha = alpha;
       // Quantize to 3 cached font strings to avoid Firefox glyph-cache thrashing
-      const raw = ft.size * Math.max(0.75, p.s * 0.9);
-      const font = raw >= 21 ? '900 22px system-ui,sans-serif'
-        : raw >= 15 ? '900 16px system-ui,sans-serif'
-          : '800 12px system-ui,sans-serif';
+      const notice=ft.size>=17&&ft.text.length>6&&!ft.text.startsWith('!');
+      if(notice && notices>=(compact?2:3))continue;
+      if(!notice && !this._reserve(p.x,p.y-6,ft.text.length*7+5,13))continue;
+      const raw = notice?(this.small?16:22):ft.size * Math.max(0.79, p.s * 0.85);
+      const font = raw >= 21 ? '900 22px Barlow'
+        : raw >= 15 ? '900 16px Barlow'
+          : '800 12px Barlow';
       if (font !== lastFont) {
         ctx.font = font;
         lastFont = font;
       }
-      if (raw >= 15) ctx.strokeText(ft.text, p.x, p.y);
-      ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, p.x, p.y);
+      const max=this.w-15;
+      const offset=notice?Math.min(max*.5,ctx.measureText(ft.text).width*.5+5):0;
+      const x=clamp(p.x,offset,this.w-offset);
+      let y=p.y-(notice?(compact?19:25):0);
+      if(notice){
+        const height=compact?17:23;
+        let fits=false;
+        for(let move=0;move<3;move++){
+          if(y<(compact?62:20))break;
+          if(this._reserve(x,y-height*.4,offset*2,height)){fits=true;break;}
+          y-=height+5;
+        }
+        if(!fits)continue;
+        notices++;
+      }
+      ctx.strokeText(ft.text,x,y,max);
+      ctx.fillStyle=ft.color;
+      ctx.fillText(ft.text,x,y,max);
     }
     ctx.restore();
   }
@@ -331,35 +501,29 @@ export class UIOverlay {
     ctx.restore();
   }
 
-  _drawJoystick(ctx, touch) {
+  _drawJoystick(ctx, touch, aiming=false) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(63,246,255,0.45)';
-    ctx.fillStyle = 'rgba(63,246,255,0.12)';
+    ctx.strokeStyle = aiming?'#ffc164ac':'rgba(63,246,255,0.45)';
+    ctx.fillStyle = aiming?'#ff801523':'rgba(63,246,255,0.12)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(touch.ox, touch.oy, 44, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(63,246,255,0.75)';
+    ctx.fillStyle = aiming?'#ffb05fcc':'rgba(63,246,255,0.75)';
     ctx.beginPath();
-    ctx.arc(touch.cx, touch.cy, 18, 0, Math.PI * 2);
+    const dx=touch.cx-touch.ox,dy=touch.cy-touch.oy;
+    const f=Math.min(1,44/Math.max(1,Math.hypot(dx,dy)));
+    ctx.arc(touch.ox+dx*f, touch.oy+dy*f, 18, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
   _drawRadar(ctx, game) {
-    const compact = this.w <= 900 || this.h <= 540;
-    const rw = compact ? 58 : 82, rh = compact ? 84 : 116;
-    const rx = this.w - rw - (compact ? 8 : 12);
-    let bottom = this.h - (compact ? 10 : 14);
-    // On phones the action bar spans the full width: lift the radar above it instead of under it.
-    const bar = this._actionBar || (this._actionBar = document.getElementById('actionBar'));
-    if (bar && !bar.classList.contains('hidden')) {
-      const r = bar.getBoundingClientRect();
-      if (r.height > 0 && r.right > rx && r.top < bottom) bottom = r.top - 8;
-    }
-    const ry = bottom - rh;
+    const rw=76,rh=112;
+    const side=clamp(this.w*.018,14,34);
+    const rx=this.w-rw-side,ry=this.h-rh-side;
     ctx.save();
     ctx.fillStyle = 'rgba(6, 12, 28, 0.72)';
     ctx.strokeStyle = 'rgba(63, 246, 255, 0.32)';
@@ -384,7 +548,7 @@ export class UIOverlay {
 
     // Chaff Enemies (strided for 60fps) + Always draw Colossi & Elites as bright diamonds!
     ctx.fillStyle = 'rgba(255, 70, 110, 0.85)';
-    for (let i = 0; i < game.enemies.length; i += 2) {
+    for (let i = 0; i < game.enemies.length; i += Math.max(1,Math.ceil(game.enemies.length/190))) {
       const e = game.enemies[i];
       if (!e.elite) ctx.fillRect(mapX(e.x) - 1.2, mapY(e.y) - 1.2, 2.4, 2.4);
     }

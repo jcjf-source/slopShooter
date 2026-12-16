@@ -85,7 +85,7 @@ function createHeadlessGame() {
     get(target, prop) { return prop in target ? target[prop] : () => {}; },
   });
   const ui = {
-    toast() {}, showBanner() {}, showDraft() {}, hideDraft() {},
+    toast() {}, showBanner() {}, showDraft() {}, hideDraft() {}, showRoutes() {},
     showGameOver() {}, syncOverlays() {}, updateHud() {}, syncButtons() {},
   };
   const input = {
@@ -311,6 +311,10 @@ function simulateRun({ policy = 'balanced', seed = 1337, maxWave = 15, maxSecond
     game.addFloatText = () => {};
     game.beams.push = () => 0;
   }
+  if(lockedWeapon) {
+    game.save.kills=120000;
+    game.plan.kit=lockedWeapon;
+  }
   game.startRun(startWave);
   if (lockedWeapon) {
     game.weaponId = lockedWeapon;
@@ -355,6 +359,11 @@ function simulateRun({ policy = 'balanced', seed = 1337, maxWave = 15, maxSecond
 
   for (let s = 0; s < maxSteps; s++) {
     if (game.state === 'over') break;
+    if (game.state === 'route') game.chooseRoute(0);
+    if (game.state === 'victory') {
+      if(maxWave===100)break;
+      game.overrun();
+    }
     if (game.wave > maxWave) break;
 
     if (game.state === 'draft' && game.draftChoices.length > 0) {
@@ -600,6 +609,10 @@ function collectWarnings(policyGroups, weaponRows) {
 function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, lockedWeapon = null, immortal = false, existingGame = null, startWave = 1, freezeAtWave = null } = {}) {
   setSeed(seed);
   const game = existingGame || createHeadlessGame().game;
+  if(lockedWeapon) {
+    game.save.kills=120000;
+    game.plan.kit=lockedWeapon;
+  }
   game.startRun(startWave);
   if (lockedWeapon) {
     game.weaponId = lockedWeapon;
@@ -617,6 +630,7 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
 
   for (let w = startWave; w <= maxWave; w++) {
     game.wave = w;
+    game.run.levelsThisWave=0;
     game.diff = waveScale(w);
     const isBoss = w % 5 === 0;
     const enemyCount = 1800;

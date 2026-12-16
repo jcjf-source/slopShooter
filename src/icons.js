@@ -1,0 +1,67 @@
+// Hand-drawn, single-stroke HUD symbols. All labels remain ordinary DOM text.
+const SHAPES = {
+  play:'M6 3 21 12 6 21Z',
+  arrow:'m9 5 7 7-7 7',
+  double:'m4 4 7 8-7 8M13 4l7 8-7 8',
+  back:'M20 12H4m7-7-7 7 7 7',
+  close:'m5 5 14 14M19 5 5 19',
+  check:'m3 12 6 6L21 5',
+  menu:'M4 6h16M4 12h16M4 18h16',
+  sound:'M3 9h4l5-5v16l-5-5H3Zm13-2q5 5 0 10M19 4q8 8 0 16',
+  muted:'M3 9h4l5-5v16l-5-5H3ZM16 9l6 6m0-6-6 6',
+  music:'M8 17V5l12-2v13M8 9l12-2 M8 17a3 3 0 1 1-3-3h3m12 2a3 3 0 1 1-3-3h3',
+  settings:'M9 4 10 2h4l1 2 2 1 2-.2 2.3 3.6-1.5 2.1v3l1.5 2.1-2.3 3.6-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2.3-3.6 1.5-2.1v-3L2.7 8.4 5 4.8l2 .2zm7 8a4 4 0 1 0-8 0 4 4 0 0 0 8 0',
+  pause:'M7 4h3v16H7zm7 0h3v16h-3z',
+  help:'M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M8.8 9a3.4 3.4 0 1 1 5.3 2.8c-1.9 1.2-2.1 1.4-2.1 2.7M12 18h.01',
+  trophy:'M6 3h12v6a6 6 0 0 1-12 0zM6 5H2v2a5 5 0 0 0 5 5M18 5h4v2a5 5 0 0 1-5 5M12 15v5M7 21h10',
+  skull:'M4 15 2.5 13V8L6 3h12l3.5 5v5L20 15l-3 1v5H7v-5ZM6 10l4 1v2H7zm12 0-4 1v2h3zM10 19v2m4-2v2',
+  star:'M12 2 15 8l7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z',
+  armoury:'m3 20 2-6L16 3l5-1-1 5L9 18zm2-9 8 8M3 3l4 1 3 3-3 3-3-3zm11 13 5 5 2-2-5-5M12 19l7-7',
+  loadout:'M8 7V5l2-2h4l2 2v2M3 7h18l1 3v9l-2 2H4l-2-2v-9ZM2 12h20m-16-2v5m12-5v5m-8 2h4',
+  guide:'M3 4h7l2 2 2-2h7v15h-7l-2 2-2-2H3zm9 2v15M6 8h3m6 0h3M6 12h3m6 0h3',
+  calendar:'M4 5h16l1 2v14H3V7zm-1 5h18M7 2v5m10-5v5m-9 7h.1m4 0h.1m4 0h.1m-8 3h.1m4 0h.1',
+  horde:'m12 2 7 4v7l-7 4-7-4V6ZM1 8v8l8 5M23 8v8l-8 5M8 8l2 2m6-2-2 2m-3 3h2',
+  map:'m2 6 6-3 8 3 6-3v15l-6 3-8-3-6 3zm6-3v15M16 6v15',
+  heat:'M13 2c0 5-6 7-6 10L5 9c-5 8 0 13 7 13s10-6 7-12l-2 3c1-4-1-8-4-11Zm-1 10c-6 10 5 10 1 4Z',
+  lock:'M6 10V8a6 6 0 0 1 12 0v2M4 10h16v11H4zm8 4v3',
+  soldier:'M3 12V9a9 7 0 1 1 18 0v3l-2 2v4l-5 3h-4l-5-3v-4zm0-2 9 2 9-2m-13 5 4 1 4-1M12 3v4',
+  recruit:'M16 21H3v-3l2-4h8M9 3a4 4 0 1 1 0 8 4 4 0 1 1 0-8m9 9v8m-4-4h8',
+  coin:'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0ZM12 6l4 6-4 6-4-6Z',
+  dash:'m4 20 8-8-8-8 9 4 5 4-5 4zM1 12h5m9-9 8 9-8 9',
+  bolt:'M14 1 3 14h8l-1 9 11-14h-8Z',
+  cross:'M20 12a8 8 0 1 0-16 0 8 8 0 0 0 16 0zM12 1v7m0 8v7M1 12h7m8 0h7',
+  cards:'M8 4h11v15H8zm-2 2-4 1 3 15 10-1M13.5 8v6m-3-3h6',
+  replay:'M3 10a9 9 0 1 1 1 7M3 4v6h6',
+  shield:'M12 2 21 5v6l-3 6-6 5-6-5-3-6V5zm0 4v11',
+  gate:'M3 21V5l2-2h14l2 2v16h-4V7H7v14ZM10 16l2-3 2 3',
+  rocket:'m9 17-2-2 2-6 5-5 8-2-2 8-5 5zm0-8H5l-3 5 5 1m8 0v4l-5 3-1-5m-4 1-3 3M15 7l2 2',
+  laser:'M2 18 18 2m-5 9 9-9M6 22 22 6M3 12l4 4 4 4M2 22l3-3',
+  shotgun:'M2 4l20 8L2 20l5-8zm13 4 4-4M15 16l4 4M1 12h2',
+  machinegun:'m4 6 2-4 2 4v12H4zm6 0 2-4 2 4v12h-4zm6 0 2-4 2 4v12h-4zM3 21h18',
+  rifle:'M2 12 7 7h6l3-3h6v6l-3 3-9 1-3 4H4l1-5ZM14 14l1 5h-4l-1-4M17 4l1-2m-5 7h3',
+  drone:'m2 7 7 2 3-4 3 4 7-2-2 7-4 1-4 4-4-4-4-1zm10 4 1 2-1 1-1-1z',
+  vortex:'M20 6a10 10 0 1 0 1.8 9A8 8 0 1 0 8 7a5 5 0 1 0 8 3a3 3 0 1 0-5 3',
+  shards:'m12 2 3 6 7-2-4 6 4 6-7-2-3 6-3-6-7 2 4-6-4-6 7 2z',
+  frost:'M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3M4 11l3-2-1-4m14 8-3 2 1 4M4 13l3 2-1 4M20 11l-3-2 1-4',
+  regen:'M9 3h6v6h6v6h-6v6H9v-6H3V9h6z',
+  ricochet:'M3 4h18v3M4 21 16 9H9m7 0v7',
+  crit:'m4 4 5 2 3-4 3 4 5-2-1 6 4 2-4 3 1 5-6-1-2 3-3-4-5 2 1-5-4-3 4-2zM10 12l2 2 3-4',
+  multi:'M12 22V2m-3 3 3-3 3 3M12 19 3 10V5m4 4L3 5 1 10m11 9 9-9V5m-4 4 4-4 2 5',
+  hex:'m12 2 9 5v10l-9 5-9-5V7zm0 6 4 2v4l-4 2-4-2v-4z',
+};
+const ALIAS={
+  sniper:'cross', heavy:'machinegun',drones:'drone',homing:'rocket',chain:'bolt',overclock:'heat',
+  supercrit:'crit',cryo_nova:'frost',execute:'skull',vamp:'regen',od_master:'bolt',boss_slayer:'trophy',
+  greed:'coin',pierce_all:'laser',multishot:'multi',reinforce:'soldier',burn:'heat',armor_up:'shield',
+  gate_amp:'gate',blast_amp:'shards',swift:'dash',lucky:'star',armor:'shield',reserves:'soldier',medic:'regen',
+  rof:'bolt',damage:'cross',crit_mult:'crit',mk_start:'armoury',rerolls:'replay',overdrive:'bolt',coin_gain:'coin',
+  xp_gain:'star',bounty:'trophy',fieldkit:'loadout',boss_bane:'skull',whiteout:'frost',horizon:'vortex',
+  tempest:'bolt',barrage:'rocket',harvest:'regen',hive:'drone',limit_guard:'shield',limit_power:'heat',limit_surge:'bolt',
+};
+export function icon(id) {
+  const name=ALIAS[id]||id;
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" class="ic" fill="${['pause','play'].includes(name)?'currentColor':'none'}" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="${SHAPES[name]||SHAPES.hex}"/></svg>`;
+}
+export function installIcons(root=document) {
+  for(const el of root.querySelectorAll('[data-icon]'))el.innerHTML=icon(el.dataset.icon);
+}

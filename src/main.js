@@ -1,8 +1,15 @@
-import { fmtNum, toRoman, clamp, getBiome } from './utils.js';
+import { SECTORS, routeProgress } from './routes.js';
+import { activeMod } from './mods.js';
+import { meterState } from './arsenal.js';
+import { bindRange, rangeState, rangeMeter, rangeKey, exitRange } from './rangeUI.js';
+import { BIOMES, fmtNum, toRoman, clamp, DIVIDER_X } from './utils.js';
 import { AudioFX } from './audio.js';
-import { WEAPON_MAP, RARITIES, weaponPerks, DUO_SYNERGIES, UPGRADES, UPGRADE_CATS, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile, multiShotStreams } from './data.js';
+import { WEAPON_MAP, RARITIES, LEVEL_PERKS, DUO_SYNERGIES, UPGRADES, UPGRADE_CATS, ASCENSION_NODES, ACHIEVEMENTS, POWERUPS, getStatSynergy, computeWeaponProfile, multiShotStreams } from './data.js';
 import { WebGLRenderer } from './renderer.js';
 import { UIOverlay } from './overlay.js';
+import { Hangar, clockText } from './hangar.js';
+import { icon } from './icons.js';
+import { KIT_MAP, EVOLUTIONS, GOALS, nextMission, objectiveStars, cleanPlan, autoPick } from './operations.js';
 import { Game } from './game.js';
 
 // ============================================================================
@@ -13,6 +20,7 @@ class Input {
     this.keys = new Set();
     this.pointer = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.3, hasMoved: false };
     this.touch = { active: false, id: null, ox: 0, oy: 0, cx: 0, cy: 0 };
+    this.aimStick={active:false,heading:null};
   }
 
   axis() {
@@ -73,130 +81,150 @@ class UIController {
   toast(tag, title, desc) {
     const box = this.el('toasts');
     const div = document.createElement('div');
-    div.className = 'toast';
+    div.className = 'toast'+(this.game?.state==='playing'?' inField':'');
     div.innerHTML = `<div class="tt">${tag}</div><div class="tn">${title}</div><div class="td">${desc}</div>`;
+    if (box.children.length >= 2) box.firstElementChild.remove();
     box.appendChild(div);
     setTimeout(() => div.remove(), 3900);
   }
 
   syncOverlays() {
     const g = this.game;
-    const playing = g.state === 'playing' || g.state === 'draft';
-    this.el('hud').classList.toggle('hidden', g.state === 'menu');
-    this.el('buildStats').classList.toggle('hidden', g.state === 'menu');
-    this.el('topBtns').classList.toggle('hidden', g.state === 'menu');
-    this.el('actionBar').classList.toggle('hidden', !playing);
-    this.el('menu').classList.toggle('hidden', g.state !== 'menu');
-    this.el('pauseMenu').classList.toggle('hidden', g.state !== 'paused');
-    this.el('overMenu').classList.toggle('hidden', g.state !== 'over');
-    if (g.state !== 'draft') this.el('draftModal').classList.add('hidden');
+    g.audio.setScene(g.state==='route'?'draft':g.state);
+    rangeState(g);
+    document.body.dataset.state = g.state;
+    for (const [id,state] of Object.entries({
+      hud:'playing', topBtns:'playing', actionBar:'playing', menu:'menu',
+      routeMenu:'route', pauseMenu:'paused', victoryMenu:'victory', overMenu:'over', draftModal:'draft',
+    })) this.el(id).classList.toggle('hidden',g.state !== state);
+    if (g.state !== 'playing') {
+      this.el('banner').classList.remove('show');
+      this.resetInput?.();
+    }
     if (g.state === 'menu') this.renderMenu();
+    if (g.state === 'paused') this.renderPause();
+    if (g.state === 'playing') {
+      document.activeElement?.blur();
+      this.updateHud(g,true);
+    }
+  }
+
+  showRoutes(options) {
+    this.syncOverlays();
+    this.setText('routeWaves','Waves '+options[0].start+' – '+options[0].end);
+    this.el('routes').innerHTML=options.map((c,i)=>{
+      const biome=BIOMES[c.world], sector=SECTORS[c.world];
+      return `<button class="routeChoice" data-route="${i}" style="--c:${biome.accent};--scene:url('./assets/textures/${sector.art}.webp')">
+        <span class="routeArt"><small>${i?'High risk':'Standard'}</small><kbd>${i+1}</kbd><strong>${biome.name}</strong></span>
+        <span class="routeDetails">
+          <span class="routeRule"><b>${i?sector.threat:'Regular waves'}</b> ${i?sector.rule:'The usual mix of horde formations, bosses and field events.'}</span>
+          <span class="routeGoal">${icon('star')} ${GOALS[c.goal]} · ${c.count}</span>
+          <span class="routeReward">${ICON_MEDAL} +${c.reward} ${i?ICON_CORE+' +1':''}${icon('arrow')}</span>
+        </span>
+      </button>`;
+    }).join('');
   }
 
   renderMenu() {
     const g = this.game;
-    this.el('menuMedals').innerHTML = `<span class="curChip medal">${ICON_MEDAL}${fmtNum(g.save.medals)}<small>MEDALS</small></span>`
-      + `<span class="curChip core">${ICON_CORE}${fmtNum(g.save.cores)}<small>CORES</small></span>`;
-    this.el('bestTxt').innerHTML = [
-      ['BEST LEVEL', fmtNum(g.save.bestWave)], ['BEST SCORE', fmtNum(g.save.bestScore)], ['TOTAL KILLS', fmtNum(g.save.kills)],
-    ].map(([l, v]) => `<div class="hudMetric"><div class="hudLbl">${l}</div><div class="hudMetricVal">${v}</div></div>`).join('');
+    if (!g.save.unlockedSectors.includes(g.selectedSector)) g.selectedSector=1;
+    this.el('menuMedals').innerHTML = `<span class="curChip medal">${ICON_MEDAL}${fmtNum(g.save.medals)}</span>
+      <span class="curChip core">${ICON_CORE}${fmtNum(g.save.cores)}</span>`;
+    this.hangar.title();
+  }
 
-    const box = this.el('sectorList');
-    box.innerHTML = '';
-    const sectors = g.save.unlockedSectors || [1];
-    if (!sectors.includes(g.selectedSector)) g.selectedSector = sectors[0];
-    for (const sec of sectors) {
-      const b = document.createElement('button');
-      b.className = 'sectorBtn' + (sec === g.selectedSector ? ' on' : '');
-      const saved = g.save.warpSnaps && g.save.warpSnaps[sec];
-      b.textContent = sec === 1 ? 'Lv 1 (Start)' : `Warp Lv ${sec}${saved ? ' ★' : ''}`;
-      if (saved) b.title = 'Your build from when you reached this level will be restored';
-      b.onclick = () => {
-        g.selectedSector = sec;
-        this.renderMenu();
-      };
-      box.appendChild(b);
+  renderPause() {
+    const g=this.game, r=g.run, m=r.mission;
+    const kit=KIT_MAP[r.kit], w=WEAPON_MAP[g.weaponId], prof=computeWeaponProfile(w,g.stats);
+    const mod=activeMod(g);
+    const handling=mod?'<b>'+mod.name+' mod</b> '+mod.benefit+' '+mod.cost:'<b>'+w.action+'</b> '+w.benefit+' '+w.cost;
+    this.el('pauseStage').textContent=`${m?.name || g.biome.name}  /  Wave ${g.wave}  /  ${clockText(r.time)}`;
+    this.el('pauseObjective').innerHTML=`<b>${kit.name} · ${kit.trait}</b> ${kit.desc}
+      <div>${m ? `${GOALS[m.goal]} ${fmtNum(r[m.goal])}/${m.count} · Par ${clockText(m.par)}` :
+      `Heat ${r.heat} · ${fmtNum(g.kills)} kills · ${r.links} relays · ${r.gates} gates`}</div>`;
+    if (g.range) {
+      this.el('pauseStage').textContent = 'Firing range  /  ' + w.name;
+      this.el('pauseObjective').innerHTML = `${handling}
+        <div>Try any weapon. Practice has no rewards and leaves your career untouched.</div>`;
+    } else {
+      this.el('pauseObjective').insertAdjacentHTML('beforeend',`<div>${handling}</div>`);
     }
-    this.el('btnPlay').textContent = g.selectedSector > 1 ? `DEPLOY TO LV ${g.selectedSector}` : 'DEPLOY';
+    if(r.route){
+      const c=r.route, sector=SECTORS[c.world];
+      this.el('pauseObjective').insertAdjacentHTML('beforeend',`<div><b>Waves ${c.start}–${c.end} · ${routeProgress(r)}</b> · +${c.reward} medals${c.dangerous?' and one core':''}</div>
+        ${c.dangerous?`<div><b>${sector.threat}</b> ${sector.rule}</div>`:''}`);
+    }
+    const times=n=>'×'+(n<100?n.toFixed(2):fmtNum(n));
+    const stats=[['Damage',times(prof.effDmg),'dmg'],['Fire rate',times(prof.effRof),'rof'],
+      ['Critical',Math.round(prof.effCrit*100)+'%','crit'],['Crit damage',times(prof.effCritMult),'crit_dmg'],
+      ['Streams',times(multiShotStreams(g.stats.multi)),'triple'],['Armour',g.stats.armor],['Speed',Math.round(g.stats.moveSpeed*100)+'%'],['Best combo',fmtNum(r.combo)]];
+    this.el('buildStats').innerHTML=stats.map(([name,value,key])=>
+      `<div class="${key?getStatSynergy(w.id,key)||'':''}"><small>${name}</small><b>${value}</b></div>`).join('');
+    const perks=[...EVOLUTIONS,...LEVEL_PERKS].filter(p=>g.perkLevels[p.id]);
+    this.el('pauseBuild').innerHTML=`<span class="current">${icon(w.id)}${w.name} MK ${toRoman(g.weaponMk)}</span>`+
+      (g.range?'':`<span>${icon(g.reserveId)}Reserve · ${WEAPON_MAP[g.reserveId].name}</span>`)+
+      DUO_SYNERGIES.filter(s=>g.duos.has(s.id)).map(s=>`<span class="duo">${s.name}</span>`).join('')+
+      perks.map(p=>`<span style="--c:${p.color}">${icon(p.id)}${p.name} ${g.perkLevels[p.id]}</span>`).join('');
   }
 
   showDraft(choices, perkLevels) {
-    const modal = this.el('draftModal');
-    const row = this.el('draftRow');
-    const sub = this.el('draftSub');
-    const frag = document.createDocumentFragment();
-    const perkStatMap = { heavy: 'dmg', overclock: 'rof', supercrit: 'crit', multishot: 'triple' };
-    const curWep = this.game ? WEAPON_MAP[this.game.weaponId] : null;
-    if (sub && this.game) {
-      sub.textContent = curWep
-        ? `LEVEL ${this.game.level} · EQUIPPED: ${curWep.name.toUpperCase()} · CHOOSE 1 MODULE`
-        : `LEVEL ${this.game.level} · CHOOSE 1 SYNERGY MODULE`;
-    }
-    choices.forEach((p, idx) => {
-      const curLv = perkLevels[p.id] || 0;
-      const syn = curWep && perkStatMap[p.id] ? getStatSynergy(curWep.id, perkStatMap[p.id]) : null;
-      const duoUnlock = this.game && curLv + 1 >= 2
-        ? DUO_SYNERGIES.find((s) => !this.game.duos.has(s.id) && s.req.includes(p.id) && (perkLevels[s.req.find((r) => r !== p.id)] || 0) >= 2)
-        : null;
-      const stampHtml = duoUnlock
-        ? `<div class="stamp duo">⚡ UNLOCKS DUO: ${duoUnlock.icon} ${duoUnlock.name.toUpperCase()}</div>`
-        : syn === 'best'
-          ? `<div class="stamp best">★ SYNERGY · ${curWep.name.toUpperCase()}</div>`
-          : syn === 'nerf'
-            ? `<div class="stamp nerf">⚠ NERFS ${curWep.name.toUpperCase()}</div>`
-            : `<div class="stamp neutral">UNIVERSAL SQUAD MODULE</div>`;
-      const pipCount = Math.min(p.max, 10);
-      const filled = Math.min(curLv, pipCount);
-      let pipsHtml = '';
-      for (let i = 0; i < pipCount; i++) {
-        const cls = i < filled ? 'pip on' : i === filled ? 'pip next' : 'pip';
-        pipsHtml += `<div class="${cls}"></div>`;
-      }
-      const card = document.createElement('div');
-      card.className = 'draftCard';
-      card.style.setProperty('--c', p.color);
-      card.innerHTML = `
-        <div class="cardHdr"></div>
-        <div class="medallion">${p.icon}</div>
-        <div class="title">${p.name}</div>
-        <div class="pips">${pipsHtml}</div>
-        <div class="lv">LV ${curLv + 1} / ${p.max}</div>
-        <div class="desc">${p.desc(curLv)}</div>
-        ${stampHtml}
-        <div class="keyHint"><kbd>${idx + 1}</kbd>CLICK OR PRESS ${idx + 1}</div>
-      `;
-      card.onclick = () => this.game.pickDraft(idx);
-      frag.appendChild(card);
+    this.syncOverlays();
+    const g=this.game, w=WEAPON_MAP[g.weaponId];
+    this.el('draftSub').textContent=`Level ${g.level}  /  ${w.name}  /  Choose one perk`;
+    const map={ heavy:'dmg', overclock:'rof', supercrit:'crit', multishot:'triple' };
+    const cards=choices.map((p,idx)=>{
+      const lv=perkLevels[p.id]||0;
+      const synergy=map[p.id] && getStatSynergy(w.id,map[p.id]);
+      const evo=EVOLUTIONS.find(e=>e.req.includes(p.id)&&!perkLevels[e.id]);
+      const pair=evo?.req.find(k=>k!==p.id);
+      const ally=LEVEL_PERKS.find(a=>a.id===pair);
+      const duo=DUO_SYNERGIES.find(d=>d.id===evo?.duo);
+      const other=perkLevels[pair]||0;
+      let hint='Squad upgrade', tag='';
+      if(p.evolution){ hint='Evolution'; tag='evo'; }
+      else if(p.limit){ hint='Limit break'; tag='evo'; }
+      else if(evo && lv>=2 && other>=3){hint='Prepare '+evo.name; tag='evo';}
+      else if(duo && lv>=1 && other>=2 && !g.duos.has(duo.id)){ hint='Unlock '+duo.name; tag='evo'; }
+      else if(synergy==='nerf'){ hint='Weak on '+w.name; tag='nerf'; }
+      else if(synergy==='best'){ hint='Boosts '+w.name; tag='best'; }
+      else if(ally){ hint='Pairs with '+ally.name; tag=other?'best':''; }
+      const pips=p.limit?'':Array.from({length:p.max},(_,i)=>`<i class="${i<lv?'on':i===lv?'next':''}"></i>`).join('');
+      const card=document.createElement('button');
+      card.className='draftCard';
+      card.style.setProperty('--c',p.color);
+      card.innerHTML=`<kbd>${idx+1}</kbd><span class="medallion">${icon(p.id)}</span>
+        <span class="title">${p.name}</span>
+        <span class="lv">${p.evolution?'Ultimate':p.limit?'Rank '+(lv+1):'Level '+(lv+1)+' / '+p.max}</span>
+        <span class="pips">${pips}</span>
+        <span class="desc">${p.desc(lv)}</span><span class="stamp ${tag}">${hint}</span>`;
+      card.onclick=()=>g.pickDraft(idx);
+      return card;
     });
-    row.replaceChildren(frag);
-    const rerollBtn = this.el('btnReroll');
-    if (rerollBtn && this.game) {
-      const left = this.game.draftRerolls || 0;
-      rerollBtn.textContent = `🎲 REROLL (${left}) · [R]`;
-      rerollBtn.disabled = left <= 0;
-    }
-    modal.classList.remove('hidden');
-    if (this.game && this.game.audio.draftOpen) {
-      const anySynergy = choices.some((p) => curWep && perkStatMap[p.id] && getStatSynergy(curWep.id, perkStatMap[p.id]) === 'best');
-      this.game.audio.draftOpen(choices.length, anySynergy);
-    }
+    this.el('draftRow').replaceChildren(...cards);
+    const reroll=this.el('btnReroll');
+    reroll.innerHTML=`${icon('replay')} Reroll (${g.draftRerolls}) <kbd>R</kbd>`;
+    reroll.disabled=g.draftRerolls<=0;
+    g.audio.draftOpen?.(choices.length,choices.some(p=>p.evolution||map[p.id]&&getStatSynergy(w.id,map[p.id])==='best'));
   }
 
   hideDraft() {
-    this.el('draftModal').classList.add('hidden');
+    this.syncOverlays();
   }
 
   openShop(tab = this.shopTab) {
     const wasOpen = !this.el('shop').classList.contains('hidden');
     if (tab !== this.shopTab || !wasOpen) this.el('shopScroll').scrollTop = 0;
+    if (!wasOpen) this.shopOpener=document.activeElement;
     this.shopTab = tab;
     this.el('shop').classList.remove('hidden');
     this.renderShop();
+    if (!wasOpen) this.el("btnShopBack").focus({preventScroll:true});
   }
 
   closeShop() {
     this.el('shop').classList.add('hidden');
     if (this.game.state === 'menu') this.renderMenu();
+    if (this.shopOpener?.isConnected) this.shopOpener.focus({preventScroll:true});
   }
 
   _calcBulk(item, curLvl, currency) {
@@ -216,7 +244,7 @@ class UIController {
     return { count, totalCost };
   }
 
-  _shopCard(item, L, currency, icon, accent) {
+  _shopCard(item, L, currency, accent) {
     const g = this.game;
     const maxed = L >= item.max;
     const { count, totalCost } = this._calcBulk(item, L, currency === 'medals' ? g.save.medals : g.save.cores);
@@ -234,9 +262,8 @@ class UIController {
         ? `<span>BUY${count > 1 ? ` +${count}` : ''}</span><span class="price">${cIco}${fmtNum(totalCost)}</span>`
         : `<span class="price no">${cIco}${fmtNum(totalCost)}</span><span class="need">NEED ${fmtNum(totalCost - have)}</span>`;
     card.innerHTML = `
-      <div class="cardHdr"></div>
       ${maxed ? '<div class="rib">MAX</div>' : ''}
-      <div class="medallion">${icon}</div>
+      <div class="medallion">${icon(item.id.replace(/^asc_/, ''))}</div>
       <div class="armBody">
         <div class="title">${item.name}</div>
         <div class="lvRow"><span class="hudLbl">LEVEL</span><b>${L} / ${item.max}</b></div>
@@ -321,11 +348,11 @@ class UIController {
         const items = UPGRADES.filter((u) => u.cat === cat.id);
         if (!items.length) continue;
         head(cat.name.toUpperCase());
-        for (const u of items) frag.appendChild(this._shopCard(u, g.save.up[u.id] || 0, 'medals', u.icon, null));
+        for (const u of items) frag.appendChild(this._shopCard(u, g.save.up[u.id] || 0, 'medals', null));
       }
     } else if (this.shopTab === 'asc') {
       head('ASCENSION NODES', 'Permanent · kept through every Ascension');
-      for (const n of ASCENSION_NODES) frag.appendChild(this._shopCard(n, g.save.asc[n.id] || 0, 'cores', n.icon, '#d878ff'));
+      for (const n of ASCENSION_NODES) frag.appendChild(this._shopCard(n, g.save.asc[n.id] || 0, 'cores', '#d878ff'));
     } else {
       head('FEATS', `${achGot} of ${ACHIEVEMENTS.length} unlocked`);
       for (const a of ACHIEVEMENTS) {
@@ -340,7 +367,7 @@ class UIController {
         const card = document.createElement('div');
         card.className = 'featTile' + (got ? ' got' : '');
         card.innerHTML = `
-          <div class="medallion">${got ? '★' : '☆'}</div>
+          <div class="medallion">${icon(got?'trophy':'star')}</div>
           <div class="featBody"><div class="title">${a.name}</div><div class="fd">${a.desc}</div>${progHtml}</div>
           <div class="reward">${got ? 'UNLOCKED' : `${ICON_MEDAL}+${fmtNum(a.reward)}`}</div>
         `;
@@ -351,120 +378,105 @@ class UIController {
   }
 
   showGameOver(medalsEarned) {
-    const g = this.game;
+    const g=this.game, r=g.run, m=r.mission;
     this.syncOverlays();
-
-    // New Record / Next Milestone Banner
-    const banner = this.el('overBanner');
-    if (banner) {
-      if (g.wave > (g.runStartBestWave || 1)) {
-        banner.className = 'overBanner record';
-        banner.textContent = `★ NEW RECORD! LEVEL ${fmtNum(g.wave)} (+${fmtNum(g.wave - (g.runStartBestWave || 1))})`;
-      } else if ((g.save.bestWave || 1) > g.wave) {
-        banner.className = 'overBanner';
-        banner.textContent = `ONLY ${fmtNum(g.save.bestWave - g.wave)} LEVEL${g.save.bestWave - g.wave === 1 ? '' : 'S'} FROM YOUR PERSONAL BEST (LV ${fmtNum(g.save.bestWave)})`;
-      } else {
-        banner.className = 'overBanner hidden';
-      }
-    }
-
-    const duoRow = g.duos && g.duos.size > 0
-      ? `<span>Duo Synergies</span><span class="gold">${g.duos.size} / ${DUO_SYNERGIES.length}</span>`
-      : '';
-    this.el('overStats').innerHTML = `
-      <span>Level Reached</span><span>${fmtNum(g.wave)}</span>
-      <span>Final Score</span><span>${fmtNum(g.score)}</span>
-      <span>Enemies Eliminated</span><span>${fmtNum(g.kills)}</span>
-      <span>Bosses Defeated</span><span>${fmtNum(g.bossKills)}</span>
-      ${duoRow}
-      ${g.lossBreakdown().map((l, i) => `<span>${i === 0 ? 'Killed by' : '&nbsp;'}</span><span class="danger">${l.src} (${l.pct}% of losses)</span>`).join('')}
-      <span class="medalRow">Medals Earned</span><span class="medalRow gold">+${fmtNum(medalsEarned)}${ICON_MEDAL}</span>
-      <span>Total Medals</span><span class="gold">${fmtNum(g.save.medals)}${ICON_MEDAL}</span>
-    `;
-
-    // Armory-Ready Callout & Next-Unlock Teaser
-    const readyItems = [];
-    let closestItem = null;
-    let closestGap = Infinity;
-    for (const u of UPGRADES) {
-      const L = g.save.up[u.id] || 0;
-      if (L >= u.max) continue;
-      const cost = u.cost(L);
-      if (g.save.medals >= cost) {
-        readyItems.push({ u, cost });
-      } else {
-        const gap = cost - g.save.medals;
-        if (gap < closestGap) { closestGap = gap; closestItem = u; }
-      }
-    }
-    const shopBtn = this.el('btnShop2');
-    if (shopBtn) {
-      shopBtn.textContent = readyItems.length > 0 ? `ARMOURY (${readyItems.length} READY!)` : 'ARMOURY & ASCENSION';
-    }
-    const teaser = this.el('overTeaser');
-    if (teaser) {
-      if (readyItems.length > 0) {
-        readyItems.sort((a, b) => a.cost - b.cost);
-        teaser.className = 'overTeaser ready';
-        teaser.innerHTML = `${ICON_MEDAL} <b>${readyItems.length} Armoury upgrade${readyItems.length > 1 ? 's' : ''} ready!</b> Upgrade <b>${readyItems[0].u.name}</b> before redeploying.`;
-      } else if (closestItem) {
-        teaser.className = 'overTeaser';
-        teaser.innerHTML = `${ICON_MEDAL} Only <b>${fmtNum(closestGap)} Medals</b> away from <b>${closestItem.name}</b>!`;
-      } else {
-        teaser.className = 'overTeaser hidden';
-      }
-    }
+    const next=r.mode==='op' && r.won && nextMission(m);
+    this.el('btnNextOp').classList.toggle('hidden',!next);
+    this.el('btnRestart2').classList.toggle('alt',!!next);
+    const elapsed=Math.ceil(r.time*100);
+    const time=m?clockText(elapsed/100)+'.'+String(elapsed%100).padStart(2,'0'):clockText(r.time);
+    this.el('runTitle').textContent=`${m?.name || KIT_MAP[r.kit].name}   /   ${time}   /   Heat ${r.heat}`;
+    this.el('overTitle').textContent=r.won ? m?'Operation clear':'Core breached' : r.retired?'Extracted':'Squad lost';
+    const banner=this.el('overBanner');
+    const record=!m && g.wave>g.runStartBestWave;
+    banner.className='overBanner'+(record||r.won?' achieved':'');
+    if (m) {
+      const titles=['Clear '+m.waves+' waves',GOALS[m.goal]+' '+fmtNum(r[m.goal])+'/'+m.count,
+        'Par '+clockText(m.par)];
+      banner.innerHTML='<div class="resultGoals">'+objectiveStars(m,r).map((lit,i)=>
+        '<span class="'+(lit?'lit':'')+'"><i>'+icon('star')+'</i>'+titles[i]+'</span>').join('')+'</div>';
+    } else if (record) banner.textContent='New personal best  /  Wave '+g.wave;
+    else if(r.overrun) banner.textContent='Overrun  /  '+fmtNum(r.cleared-100)+' extra waves cleared';
+    else if (g.save.bestWave>g.wave) banner.textContent='Personal best  /  Wave '+g.save.bestWave;
+    else banner.classList.add('hidden');
+    const loss=g.lossBreakdown(1)[0];
+    const extra=r.masteryRewards+r.rewards;
+    this.el('overStats').innerHTML=`
+      <span>Wave reached</span><b>${g.wave}${m?' / '+m.waves:''}</b>
+      <span>Score</span><b>${fmtNum(g.score)}</b>
+      <span>Horde kills</span><b>${fmtNum(g.kills)}</b>
+      <span>Best combo</span><b>${fmtNum(r.combo)}</b>
+      ${r.routesWon?`<span>Sector objectives</span><b>${r.routesWon} · +${fmtNum(r.routeMedals)}${ICON_MEDAL}</b>`:''}
+      ${r.intercepts?`<span>Flanks cleared</span><b>${r.intercepts} · +${r.intercepts*2} MK</b>`:''}
+      <span>Bosses defeated</span><b>${g.bossKills}</b>
+      ${loss&&!r.won?`<span>Most losses</span><b class="danger">${loss.src} · ${loss.pct}%</b>`:''}
+      ${g.save.cores>r.beginCores?`<span>Ascension cores</span><b class="purple">+${fmtNum(g.save.cores-r.beginCores)}${ICON_CORE}</b>`:''}
+      <span class="medalRow">Run medals</span><b class="medalRow gold">+${fmtNum(g.save.medals-r.beginMedals)}${ICON_MEDAL}</b>`;
+    const ready=UPGRADES.filter(u=>(g.save.up[u.id]||0)<u.max && u.cost(g.save.up[u.id]||0)<=g.save.medals);
+    this.el('btnShop2').textContent=ready.length?'Armoury ('+ready.length+')':'Armoury';
+    const tip=this.el('overTeaser');
+    tip.className='overTeaser';
+    tip.textContent=extra ? `Includes ${fmtNum(extra)} bonus medals for mastery and new stars.${r.coreReward?' +1 core for all three stars.':''}` :
+      !r.gates ? 'Collect a gate on the right for a lasting upgrade.' :
+      !r.drives ? 'Use Overdrive at full charge to clear enemy fire.' :
+      !r.links ? 'Hold the glowing relay for a bonus before it expires.' :
+      ready.length ? 'Visit the Armoury to strengthen your next Horde run.' : KIT_MAP[r.kit].desc;
   }
 
   updateHud(g, force = false) {
-    if (g.state === 'menu') return;
+    if (g.state !== 'playing') return;
     const now = performance.now();
-    if (!force && this._lastHud && now - this._lastHud < 100) return;
+    if (!force && this._lastHud && now - this._lastHud < 85) return;
     this._lastHud = now;
-    const biome = getBiome(g.wave);
-    this.setText('hWave', `${g.wave}`);
-    this.setText('hBiome', biome.name);
+    const r=g.run, m=r.mission;
+    this.setText('hWave', g.wave+(m?' / '+m.waves:''));
+    this.setText('hBiome', m?.name||g.biome?.name||'');
     this.setText('hSoldiers', fmtNum(g.squad.count));
-    const sEl = this.el('hSoldiers');
-    if (sEl) sEl.classList.toggle('hurt', g.dangerLevel > 0.12);
-
-    const w = WEAPON_MAP[g.weaponId];
-    const rar = RARITIES[g.weaponRar];
-    const prof = computeWeaponProfile(w, g.stats);
-    this.setText('hWeaponR', `${rar.name} · MK ${toRoman(g.weaponMk)}`);
-    this.setText('hWeapon', w.name);
-    const wEl = this.el('hWeapon');
-    if (wEl) wEl.style.color = rar.color;
-    const wCard = this.el('hWeaponCard');
-    if (wCard) {
-      wCard.style.borderColor = rar.color;
-      wCard.style.setProperty('--rar', rar.color);
+    this.el('hSoldiers').classList.toggle('hurt', g.dangerLevel>0.12);
+    const left=g.spawnQueue.length+g.enemies.length;
+    const progress=clamp(1-left/Math.max(1,r.waveTotal||1),0,1);
+    this.el('hWaveFill').style.transform='scaleX('+progress+')';
+    const w=WEAPON_MAP[g.weaponId], rar=RARITIES[g.weaponRar];
+    this.setText('hWeaponR',rar.name+' · MK '+toRoman(g.weaponMk));
+    this.setText('hWeapon',w.name);
+    if (this._weapon!==w.id) {
+      this._weapon=w.id;
+      this.el('hWeaponIcon').innerHTML='<img alt="" src="./assets/kits/'+w.id+'.webp">';
+      this.el('hWeaponCard').style.setProperty('--gun',w.color);
+      this.el('hWeaponIcon').style.color=w.color;
     }
-    this.setText('hMods', w.buildHint || 'Standard');
-
-    this.setText('hDps', fmtNum(g.estimateDps() * 4));
-    this.setText('hCoins', fmtNum(g.coins));
-    this.setText('hScore', fmtNum(g.score));
-    this.setText('hLevel', `LV ${g.level}`);
-    const xpBar = this.el('hXp');
-    if (xpBar) xpBar.style.transform = `scaleX(${clamp(g.xp / Math.max(1, g.xpNext), 0, 1)})`;
-
-    // Live Earned Build Stats Strip (shows effective values + green ★ synergy / red ⚠ nerf border)
-    const setPill = (pillId, valId, text, statKey) => {
-      this.setText(valId, text);
-      const pill = this.el(pillId);
-      if (!pill) return;
-      const syn = statKey ? getStatSynergy(w.id, statKey) : null;
-      pill.classList.toggle('best', syn === 'best');
-      pill.classList.toggle('nerf', syn === 'nerf');
-    };
-    setPill('bsDmg', 'bvDmg', `×${prof.effDmg >= 100 ? fmtNum(prof.effDmg) : prof.effDmg.toFixed(2)}`, 'dmg');
-    setPill('bsRof', 'bvRof', `×${prof.effRof >= 100 ? fmtNum(prof.effRof) : prof.effRof.toFixed(2)}`, 'rof');
-    setPill('bsCrit', 'bvCrit', `${Math.round(prof.effCrit * 100)}%`, 'crit');
-    setPill('bsCdmg', 'bvCdmg', `×${prof.effCritMult.toFixed(1)}`, 'crit_dmg');
-    setPill('bsMulti', 'bvMulti', `×${multiShotStreams(g.stats.multi).toFixed(1)}`, 'triple');
-    setPill('bsArmor', 'bvArmor', `${g.stats.armor}`, null);
-    setPill('bsSpeed', 'bvSpeed', `${Math.round(g.stats.moveSpeed * 100)}%`, null);
+    this.el('hWeaponCard').style.setProperty('--rar',rar.color);
+    const meter = meterState(g);
+    if (g.range) rangeMeter(g,meter,this);
+    this.setText('gunAction',meter.label);
+    this.el('gunFill').style.transform='scaleX('+meter.value+')';
+    this.el('gunFill').style.background=w.color;
+    this.setText('hMods',activeMod(g)?.name||(g.duos.size?g.duos.size+' duo'+(g.duos.size>1?'s':''):''));
+    this.setText('hDps',fmtNum(g.estimateDps()*4));
+    this.setText('hCoins',fmtNum(g.coins));
+    this.setText('hScore',fmtNum(g.score));
+    this.setText('hLevel','LV '+g.level);
+    const xp=clamp(g.xp/Math.max(1,g.xpNext),0,1);
+    this.el('hXp').style.transform='scaleX('+xp+')';
+    const early=g.wave===1&&g.save.runs<=3&&!m;
+    const touch=matchMedia('(pointer: coarse)').matches;
+    const note= g.phase==='intermission'?'Wave clear  /  '+fmtNum(g.kills)+' kills':
+      r.flank?.stage==='warning'?'Clear marked enemies in 4s · +2 MK':
+      r.flank?.stage==='active'?'Flank ×'+r.flank.left+' · '+r.flank.t.toFixed(1)+'s · +2 MK':
+      touch && !g.autoAim && r.time<7?'Left stick moves · Right stick aims':
+      early&&r.time>1.8&&r.time<6?(touch?'Drag to move':'WASD or arrows to move')+' · Auto-fire':
+      early&&r.time>=6&&r.time<=9&&r.link?.t>0?'Hold the ring to earn a free perk':
+      early&&r.time>9&&r.time<15&&!r.gates?'Cross right to power up at a gate':
+      !m&&g.save.runs<=3&&g.wave===2&&r.waveTime>1.8&&r.waveTime<6&&!r.swaps?
+        (touch?'Tap Swap for your reserve':'Press Q for your reserve')+' · Same rank':
+      !m&&g.save.runs<=3&&g.wave===3&&r.waveTime>1.8&&r.waveTime<6&&!r.quickdraws?
+        'Perfect dash → swap for +50% damage':
+      !m&&g.save.runs<=3&&g.wave>=2&&g.odCharge>=100&&!r.drives?
+        (touch?'Tap Overdrive':'Press E')+' to clear incoming fire':
+      m?`${GOALS[m.goal]}  ${fmtNum(r[m.goal])}/${m.count}  ·  ${clockText(r.time)} / ${clockText(m.par)}`:
+      r.route && (r.waveTime<6||g.phase==='checkpoint') ? routeProgress(r)+' · Wave '+r.route.end :
+      left>0 && left<15 ? 'Sweep left  /  '+left+' remaining' : '';
+    this.setText('fieldNote',note);
 
     // Combo indicator
     const cEl = this.el('combo');
@@ -480,6 +492,7 @@ class UIController {
     // Active Power-ups
     const pEl = this.el('powers');
     let pHtml = '';
+    if (g.quickdraw>0) pHtml+='<div class="chip" style="color:#90ffb9">QUICKDRAW '+g.quickdraw.toFixed(1)+'s</div>';
     if (g.overdrive > 0) pHtml += `<div class="chip" style="color:#ffd23f">OVERDRIVE ${g.overdrive.toFixed(1)}s</div>`;
     for (const pw of POWERUPS) {
       if (g.powers[pw.id] > 0) {
@@ -495,34 +508,56 @@ class UIController {
     const bb = this.el('bossBar');
     if (g.boss) {
       bb.classList.remove('hidden');
-      this.setText('bossName', `${g.boss.getName()} · PHASE ${g.boss.phase}/3`);
+      this.setText('bossName', g.boss.getName());
       const perBar = g.boss.maxHp / g.boss.bars;
       const curBarIdx = Math.max(0, Math.ceil(g.boss.hp / perBar) - 1);
       const barFrac = clamp((g.boss.hp - curBarIdx * perBar) / perBar, 0, 1);
       this.el('bossFill').style.transform = `scaleX(${barFrac})`;
       this.setText('bossHpTxt', `${fmtNum(Math.max(0, g.boss.hp))} / ${fmtNum(g.boss.maxHp)}`);
-      this.setText('bossBarsTxt', `×${curBarIdx + 1} BARS`);
+      this.setText('bossBarsTxt', `PHASE ${g.boss.phase}/3  ·  ×${curBarIdx + 1} BARS`);
     } else {
       bb.classList.add('hidden');
     }
 
-    // Action Bar buttons
-    const rCost = g.getRecruitCost();
-    const recBtn = this.el('btnRecruit');
-    recBtn.classList.toggle('ready', g.coins >= rCost);
-    recBtn.classList.toggle('off', g.coins < rCost);
-    this.setText('recruitCost', `${fmtNum(rCost)} coins · [F]`);
-
-    const odBtn = this.el('btnOverdrive');
-    odBtn.classList.toggle('surge', g.odCharge >= 100 && g.overdrive <= 0);
-    this.setText('odTxt', g.overdrive > 0 ? 'ACTIVE!' : g.odCharge >= 100 ? 'READY · [E]' : `${Math.floor(g.odCharge)}%`);
-
-    this.el('btnAutoRecruit').classList.toggle('on', g.autoRecruit);
-    this.setText('autoRecruitTxt', g.autoRecruit ? 'ON · [R]' : 'OFF · [R]');
-    this.el('btnAutoAim').classList.toggle('on', g.autoAim);
-    this.setText('autoAimTxt', g.autoAim ? 'ON · [T]' : 'OFF · [T]');
-    this.el('btnAutoDraft').classList.toggle('on', g.autoDraft);
-    this.setText('autoDraftTxt', g.autoDraft ? 'AUTO · [G]' : 'MANUAL · [G]');
+    const price=g.getRecruitCost(), alone=r.rules.has('alone');
+    const rec=this.el('btnRecruit');
+    rec.classList.toggle('ready',!alone && g.coins>=price);
+    rec.disabled=alone||g.coins<price;
+    this.setText('recruitCost',alone?'Locked':fmtNum(price)+' coins');
+    const swap=this.el('btnSwap'), second=WEAPON_MAP[g.reserveId];
+    const primed=g.drawWindow>0;
+    if (second && this._reserve!==second.id) {
+      this._reserve=second.id;
+      this.el('swapIcon').innerHTML='<img alt="" src="./assets/kits/'+second.id+'.webp">';
+      swap.style.setProperty('--c',second.color);
+      swap.setAttribute('aria-label','Swap to '+second.name+' (Q)');
+    }
+    swap.disabled=g.swapCd>0;
+    swap.classList.toggle('ready',!swap.disabled);
+    swap.classList.toggle('primed',primed);
+    swap.style.setProperty('--pct',100*(primed?g.drawWindow/1.65:1-g.swapCd/g.swapDelay)+'%');
+    this.setText('swapTxt',primed?'Quickdraw':g.swapCd>0?g.swapCd.toFixed(1)+'s':second?.name.split(' ')[0]||'');
+    const dash=this.el('btnDash'), cd=Math.max(0,g.squad.dashCd);
+    dash.disabled=cd>0;
+    dash.classList.toggle('ready',cd<=0);
+    const perfect=cd<=0&&g.dashWindow();
+    dash.classList.toggle('urgent',g.lastStand>0);
+    dash.classList.toggle('counter',perfect&&!g.lastStand);
+    dash.style.setProperty('--pct',100*(1-clamp(cd/g.stats.dashCd,0,1))+'%');
+    this.setText('dashTxt',cd>0?cd.toFixed(1)+'s':g.lastStand>0?'Escape!':perfect?(g.boss && g.squad.x<DIVIDER_X?'Counter!':'Now!'):'Ready');
+    const drive=this.el('btnOverdrive');
+    drive.disabled=g.odCharge<100||g.overdrive>0;
+    drive.classList.toggle('ready',!drive.disabled);
+    drive.style.setProperty('--pct',(g.overdrive>0?100*g.overdrive/5.5:g.odCharge)+'%');
+    this.setText('odTxt',g.overdrive>0?g.overdrive.toFixed(1)+'s':g.odCharge>=100?'Ready':Math.floor(g.odCharge)+'%');
+    for(const [btn,key] of [['AutoAim','autoAim'],['AutoRecruit','autoRecruit'],['AutoDraft','autoDraft']]) {
+      const b=this.el('btn'+btn), locked=key==='autoRecruit'&&alone;
+      const on=g[key]&&!locked;
+      b.classList.toggle('on',on);
+      b.disabled=locked;
+      b.setAttribute('aria-pressed',String(on));
+      this.setText(key+'Txt',locked?'N/A':on?'On':'Off');
+    }
   }
 }
 
@@ -540,6 +575,13 @@ window.addEventListener('DOMContentLoaded', () => {
   const input = new Input();
   const game = new Game(renderer, overlay, audio, ui);
   ui.game = game;
+  ui.hangar = new Hangar(game,ui);
+  ui.resetInput = () => {
+    input.touch.active=input.aimStick.active=false;
+    input.aimStick.heading=null;
+    input.keys.clear();
+  };
+  const $=ui.el;
   window.game = game;
 
   if (!renderer.supported) {
@@ -551,13 +593,17 @@ window.addEventListener('DOMContentLoaded', () => {
   // and stale values mid-rotation on iOS), which stretched the 3D view and misaligned the
   // 2D overlay. Measure once per frame and re-check after rotation settles.
   const glCanvasEl = document.getElementById('glCanvas');
-  let resizeQueued = false;
+  let resizeQueued = false, contextLost = false;
   function applyResize() {
     resizeQueued = false;
     const w = glCanvasEl.clientWidth || document.documentElement.clientWidth || window.innerWidth;
     const h = glCanvasEl.clientHeight || document.documentElement.clientHeight || window.innerHeight;
     renderer.resize(w, h);
     overlay.resize(w, h);
+    if(renderer.supported && game.state!=='menu' && game.state!=='playing' && !contextLost) {
+      game._updateCamera();
+      game.render(input);
+    }
   }
   function onResize() {
     if (resizeQueued) return;
@@ -572,148 +618,192 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
   applyResize();
+  bindRange(game,ui);
   ui.syncOverlays();
 
-  // Keyboard bindings
-  window.addEventListener('keydown', (e) => {
-    audio.unlock();
-    input.keys.add(e.code);
-
-    if (e.code === 'KeyM') {
-      audio.setMute(!audio.muted);
-      document.getElementById('btnMute').textContent = audio.muted ? '🔇' : '🔊';
+  function deploy() {
+    if (!renderer.supported || contextLost) return;
+    $('toasts').replaceChildren();
+    ui.resetInput();
+    if (game.range) {
+      game.range.setup(game);
       return;
     }
-
-    if (!document.getElementById('shop').classList.contains('hidden')) {
-      if (e.code === 'Escape') ui.closeShop();
-      return;
+    game.startRun(game.selectedSector);
+  }
+  function setPaused(paused) {
+    if (game.state !== (paused?'playing':'paused') || contextLost) return;
+    game.state = paused?'paused':'playing';
+    ui.syncOverlays();
+  }
+  function interrupt() {
+    ui.resetInput();
+    setPaused(true);
+  }
+  function toggleDraft() {
+    ui.hangar.toggle('autoDraft');
+    if(game.state==='draft' && game.autoDraft) {
+      const choice=autoPick(game,game.draftChoices);
+      game.pickDraft(game.draftChoices.indexOf(choice));
     }
-
-    if (game.state === 'draft') {
-      if (e.code === 'Digit1') game.pickDraft(0);
-      else if (e.code === 'Digit2') game.pickDraft(1);
-      else if (e.code === 'Digit3') game.pickDraft(2);
-      else if (e.code === 'Digit4') game.pickDraft(3);
-      else if (e.code === 'Digit5') game.pickDraft(4);
-      else if (e.code === 'KeyR') game.rerollDraft();
-      return;
-    }
-
-    if (e.code === 'Space') {
+  }
+  function menu() {
+    game.state='menu';
+    ui.syncOverlays();
+  }
+  window.addEventListener('blur',interrupt);
+  document.addEventListener('visibilitychange',()=>{
+    audio.setVisible(!document.hidden);
+    if(document.hidden) interrupt();
+  });
+  glCanvas.addEventListener('webglcontextlost',e=>{
+    e.preventDefault();
+    interrupt();
+    contextLost=true;
+    $('btnResume').disabled=$('btnPlay').disabled=true;
+    ui.toast('Rendering paused','Restoring the graphics context','Your run is paused.');
+  });
+  glCanvas.addEventListener('webglcontextrestored',()=>{
+    contextLost=false;
+    $('btnResume').disabled=$('btnPlay').disabled=false;
+    renderer.resize(renderer.cssWidth,renderer.cssHeight,true);
+    applyResize();
+  });
+  const bindings={
+    Space:()=>game.triggerDash(input.axis()),KeyE:()=>game.triggerOverdrive(),KeyF:()=>game.recruit(),
+    KeyQ:()=>game.swapWeapon(),KeyG:toggleDraft,KeyT:()=>ui.hangar.toggle('autoAim'),KeyR:()=>ui.hangar.toggle('autoRecruit'),
+  };
+  window.addEventListener('keydown', e=>{
+    if(e.ctrlKey||e.altKey||e.metaKey)return;
+    if(e.target.matches?.('input[type=range]') && e.code!=='Escape')return;
+    const key=e.code, esc=key==='Escape';
+    if(game.state==='playing' && /^(Arrow|Key[AWSD])/.test(key)) {
+      input.keys.add(key);
       e.preventDefault();
-      if (game.state === 'playing') game.triggerOverdrive();
-      else if (game.state === 'menu' || game.state === 'over') game.startRun(game.selectedSector);
-    } else if (e.code === 'Enter') {
-      if (game.state === 'menu' || game.state === 'over') game.startRun(game.selectedSector);
-    } else if (e.code === 'KeyE') {
-      game.triggerOverdrive();
-    } else if (e.code === 'KeyF') {
-      game.recruit();
-    } else if (e.code === 'KeyT') {
-      game.autoAim = !game.autoAim;
-    } else if (e.code === 'KeyG') {
-      game.autoDraft = !game.autoDraft;
-    } else if (e.code === 'KeyP' || e.code === 'Escape') {
-      if (game.state === 'playing') { game.state = 'paused'; ui.syncOverlays(); }
-      else if (game.state === 'paused') { game.state = 'playing'; ui.syncOverlays(); }
-    } else if (e.code === 'KeyR') {
-      if (game.state === 'playing') game.autoRecruit = !game.autoRecruit;
-      else if (game.state === 'paused' || game.state === 'over') game.startRun(game.selectedSector);
     }
-  });
-
-  window.addEventListener('keyup', (e) => input.keys.delete(e.code));
-
-  // Mouse & Right-click Dash
-  window.addEventListener('mousemove', (e) => {
-    input.pointer.x = e.clientX;
-    input.pointer.y = e.clientY;
-    input.pointer.hasMoved = true;
-  });
-  window.addEventListener('mousedown', () => {
+    if(e.repeat)return;
     audio.unlock();
+    if(key==='KeyM')return ui.hangar.toggle('muted');
+    if(ui.hangar.page){ if(esc)ui.hangar.close(); return; }
+    if(!$('shop').classList.contains('hidden')){ if(esc)ui.closeShop(); return; }
+    if(game.state==='route'){
+      if(key==='Digit1'||key==='Digit2')game.chooseRoute(Number(key.at(-1))-1);
+      return;
+    }
+    if(game.state==='draft') {
+      if(/^Digit[1-5]$/.test(key)) game.pickDraft(Number(key.at(-1))-1);
+      else if(key==='KeyR')game.rerollDraft();
+      else if(key==='KeyG')toggleDraft();
+      return;
+    }
+    if (key==='KeyP'||esc) {
+      setPaused(game.state==='playing');
+      return;
+    }
+    if (rangeKey(game,key)) {
+      e.preventDefault();
+      return;
+    }
+    if (game.state==='playing'&&bindings[key]) {
+      e.preventDefault();
+      bindings[key]();
+      ui.updateHud(game,true);
+    } else if((key==='Enter'||key==='Space')&&!e.target.closest?.('button')) {
+      e.preventDefault();
+      if(game.state==='menu'||game.state==='over')deploy();
+      else if(game.state==='paused')setPaused(false);
+    } else if(key==='KeyR'&&(game.state==='over'||game.state==='paused'))deploy();
   });
-  window.addEventListener('contextmenu', (e) => {
-    if (game.state === 'playing') e.preventDefault();
+  window.addEventListener('keyup',e=>input.keys.delete(e.code));
+  document.addEventListener('pointerdown',()=>audio.unlock(),{passive:true});
+  glCanvas.addEventListener('contextmenu',e=>e.preventDefault());
+  glCanvas.addEventListener('pointerdown',e=>{
+    if (game.state!=='playing')return;
+    if (e.pointerType==='mouse'){
+      if(e.button===2)game.triggerDash(input.axis());
+      return;
+    }
+    // With auto-aim on, the first finger can move anywhere. The second
+    // stick temporarily overrides aim. Manual mode splits the two halves.
+    const aiming=input.touch.active||(!game.autoAim&&e.clientX>glCanvas.clientWidth*.5);
+    const stick=aiming?input.aimStick:input.touch;
+    if(stick.active)return;
+    glCanvas.setPointerCapture(e.pointerId);
+    Object.assign(stick,{active:true,id:e.pointerId,ox:e.clientX,oy:e.clientY,cx:e.clientX,cy:e.clientY});
+    if(!game.autoAim && !input.aimStick.heading)input.aimStick.heading={x:0,y:-1};
   });
-
-  // Touch joystick
-  glCanvas.addEventListener('touchstart', (e) => {
-    audio.unlock();
-    if (input.touch.active || e.changedTouches.length === 0) return;
-    const t = e.changedTouches[0];
-    input.touch = { active: true, id: t.identifier, ox: t.clientX, oy: t.clientY, cx: t.clientX, cy: t.clientY };
-  }, { passive: true });
-  glCanvas.addEventListener('touchmove', (e) => {
-    for (const t of e.changedTouches) {
-      if (t.identifier === input.touch.id) {
-        input.touch.cx = t.clientX;
-        input.touch.cy = t.clientY;
+  glCanvas.addEventListener('pointermove',e=>{
+    if(e.pointerType==='mouse'){
+      input.pointer.x=e.clientX;
+      input.pointer.y=e.clientY;
+      input.pointer.hasMoved=true;
+      input.aimStick.heading=null;
+    } else {
+      for(const stick of [input.touch,input.aimStick])if(stick.active&&stick.id===e.pointerId){
+        stick.cx=e.clientX;
+        stick.cy=e.clientY;
       }
     }
-  }, { passive: true });
-  const endTouch = (e) => {
-    for (const t of e.changedTouches) {
-      if (t.identifier === input.touch.id) input.touch.active = false;
-    }
-  };
-  glCanvas.addEventListener('touchend', endTouch);
-  glCanvas.addEventListener('touchcancel', endTouch);
-
-  // Auto-pause on tab blur
-  window.addEventListener('blur', () => {
-    if (game.state === 'playing') {
-      game.state = 'paused';
-      ui.syncOverlays();
-    }
   });
-
-  // Button wiring
-  // UI sounds for every button via one delegated listener (shop cards are rebuilt on each render).
-  // Capture phase so the sound fires even if a handler re-renders the button away. Disabled buttons
-  // never fire click, so a shop-card button click is always a successful purchase.
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest('button');
-    if (!btn) return;
+  for(const event of ['pointerup','pointercancel','lostpointercapture'])glCanvas.addEventListener(event,e=>{
+    for(const stick of [input.touch,input.aimStick])if(stick.id===e.pointerId)stick.active=false;
+  });
+  document.addEventListener('click', e=>{
+    const btn=e.target.closest('button');
+    if(!btn)return;
     audio.unlock();
-    // Ascend has its own swell; Overdrive already plays its ability sound
-    if (btn.id === 'btnAscend' || btn.id === 'btnOverdrive') return;
-    if (btn.closest('.card')) audio.uiBuy();
+    if(['btnAscend','btnOverdrive','btnDash','btnReroll','btnSwap'].includes(btn.id))return;
+    if (btn.classList.contains('buy'))audio.uiBuy();
     else audio.uiClick();
-  }, true);
+  },true);
 
-  document.getElementById('btnPlay').onclick = () => { audio.unlock(); game.startRun(game.selectedSector); };
-  document.getElementById('btnShop1').onclick = () => { audio.unlock(); ui.openShop('up'); };
-  document.getElementById('btnShop2').onclick = () => { audio.unlock(); ui.openShop('up'); };
-  document.getElementById('btnShopBack').onclick = () => ui.closeShop();
-  document.getElementById('btnResume').onclick = () => { game.state = 'playing'; ui.syncOverlays(); };
-  document.getElementById('btnRestart1').onclick = () => game.startRun(game.selectedSector);
-  document.getElementById('btnMenu1').onclick = () => { game.state = 'menu'; game._resetRuntime(); ui.syncOverlays(); };
-  document.getElementById('btnRestart2').onclick = () => game.startRun(game.selectedSector);
-  document.getElementById('btnReroll').onclick = () => game.rerollDraft();
-  document.getElementById('btnMenu2').onclick = () => { game.state = 'menu'; ui.syncOverlays(); };
-
-  document.getElementById('btnMute').onclick = () => {
-    audio.unlock();
-    audio.setMute(!audio.muted);
-    document.getElementById('btnMute').textContent = audio.muted ? '🔇' : '🔊';
+  $('btnPlay').onclick=$('btnRestart1').onclick=$('btnRestart2').onclick=deploy;
+  $('btnShop1').onclick=$('btnShop2').onclick=()=>ui.openShop('up');
+  $('btnShopBack').onclick=()=>ui.closeShop();
+  $('btnResume').onclick=()=>setPaused(false);
+  $('btnPause').onclick=()=>setPaused(true);
+  $('btnMenu1').onclick=()=>{
+    if(game.range)return exitRange(game,ui);
+    if(game.kills>0)game.retire();
+    else menu();
   };
-  document.getElementById('btnMusic').onclick = () => {
-    audio.unlock();
-    audio.musicOn = !audio.musicOn;
-    document.getElementById('btnMusic').style.opacity = audio.musicOn ? '1' : '0.45';
+  $('routes').onclick=e=>{
+    const b=e.target.closest('[data-route]');
+    if(b)game.chooseRoute(Number(b.dataset.route));
   };
-  document.getElementById('btnPause').onclick = () => {
-    if (game.state === 'playing') { game.state = 'paused'; ui.syncOverlays(); }
-    else if (game.state === 'paused') { game.state = 'playing'; ui.syncOverlays(); }
+  $('btnReroll').onclick=()=>game.rerollDraft();
+  $('btnDraftAuto').onclick=toggleDraft;
+  $('btnContinue').onclick=()=>game.overrun();
+  $('btnBank').onclick=()=>game.finishRun(true);
+  $('btnMenu2').onclick=menu;
+  $('btnNextOp').onclick=()=>{
+    const r=game.run;
+    const next=r.won && r.mode==='op' && nextMission(r.mission);
+    if(!next)return;
+    menu();
+    ui.hangar.open('op',next);
   };
-
-  document.getElementById('btnRecruit').onclick = () => game.recruit();
-  document.getElementById('btnAutoRecruit').onclick = () => { game.autoRecruit = !game.autoRecruit; };
-  document.getElementById('btnOverdrive').onclick = () => game.triggerOverdrive();
-  document.getElementById('btnAutoAim').onclick = () => { game.autoAim = !game.autoAim; };
-  document.getElementById('btnAutoDraft').onclick = () => { game.autoDraft = !game.autoDraft; };
+  $('btnMute').onclick=$('menuSound').onclick=()=>ui.hangar.toggle('muted');
+  $('btnMusic').onclick=()=>ui.hangar.toggle('music');
+  for(const [id,action] of [['btnRecruit','KeyF'],['btnSwap','KeyQ'],['btnAutoRecruit','KeyR'],['btnDash','Space'],
+    ['btnOverdrive','KeyE'],['btnAutoAim','KeyT'],['btnAutoDraft','KeyG']]){
+    // A second finger while dragging does not reliably produce a click.
+    // Register on contact so a short counter window survives a held joystick.
+    const button=$(id);
+    const perform=()=>{
+      if(button.disabled||game.state!=='playing')return;
+      bindings[action]();
+      ui.updateHud(game,true);
+    };
+    button.addEventListener('pointerdown',e=>{
+      if(e.button!==0)return;
+      e.preventDefault();
+      audio.unlock();
+      perform();
+    });
+    // Keyboard and accessibility activation have no preceding pointerdown.
+    button.onclick=e=>{if(!e.detail||!window.PointerEvent)perform();};
+  }
 
   document.getElementById('tabUp').onclick = () => ui.openShop('up');
   document.getElementById('tabAsc').onclick = () => ui.openShop('asc');
@@ -745,61 +835,60 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   };
 
-  document.getElementById('btnExport').onclick = () => {
-    const data = btoa(unescape(encodeURIComponent(JSON.stringify(game.save))));
-    navigator.clipboard?.writeText(data).then(
-      () => ui.toast('SAVE EXPORTED', 'Copied to clipboard', 'Store safely!'),
-      () => prompt('Copy your save code:', data)
-    );
-  };
-  document.getElementById('btnImport').onclick = () => {
-    const raw = prompt('Paste your exported save code:');
-    if (!raw) return;
+  $('btnExport').onclick=async()=>{
+    const data=btoa(unescape(encodeURIComponent(JSON.stringify(game.save))));
     try {
-      const parsed = JSON.parse(decodeURIComponent(escape(atob(raw.trim()))));
-      game.save = { ...game.loadSave(), ...parsed };
-      if (typeof parsed.ascWave !== 'number') game.save.ascWave = game.save.bestWave || 1;
-      Game.refundOverCap(game.save);
-      game.writeSave();
-      ui.renderShop();
-      ui.toast('SAVE IMPORTED', 'Progress restored', '');
+      await navigator.clipboard.writeText(data);
+      ui.toast('Save exported','Copied to clipboard','Keep this code to restore your progress.');
     } catch {
-      alert('Invalid save code.');
+      prompt('Copy your save code',data);
     }
   };
-
-  document.getElementById('btnResetSave').onclick = () => {
-    if (!confirm('Reset ALL save data? This wipes Medals, Armoury Upgrades, Ascension Cores, Sectors & Achievements.')) return;
-    try { localStorage.removeItem('squadSurgeV2'); } catch {}
-    game.save = game.loadSave();
-    game.selectedSector = 1;
+  const restore=save=>{
+    game.save=save;
+    game.selectedSector=1;
+    game.plan=cleanPlan(save,save.plan);
+    ui.ascArmed=false;
+    clearTimeout(ui._ascTimer);
     game.writeSave();
+    menu();
     ui.renderShop();
-    ui.renderMenu();
-    ui.toast('SAVE RESET', 'All progress wiped', 'Starting fresh from Lv 1');
+  };
+  $('btnImport').onclick=()=>{
+    const raw=prompt('Paste your exported save code');
+    if(!raw)return;
+    try{
+      const supplied=JSON.parse(decodeURIComponent(escape(atob(raw.trim()))));
+      if(!supplied||!Number.isFinite(supplied.medals)||!supplied.up)throw Error();
+      const save=game.loadSave(supplied);
+      if(!confirm('Replace your progress with this save from wave '+save.bestWave+'?'))return;
+      restore(save);
+      ui.toast('Save imported','Progress restored','');
+    }catch{alert('Invalid save code.');}
+  };
+  $('btnResetSave').onclick=()=>{
+    if(!confirm('Erase all progress, including medals, upgrades, cores, sectors, feats and mastery?'))return;
+    restore(game.loadSave({}));
+    ui.toast('Save reset','Starting fresh','All career progress has been erased.');
   };
 
-  // Main Animation Loop (skip redundant 3D + shadow renders while modal/pause is open; throttle menu)
-  let last = performance.now();
-  let lastMenuRender = 0;
-  let lastRenderedState = '';
+  // Keep input and simulation independent of GPU time. Menus are ordinary DOM
+  // screens, so suspended games cost no continuous 3D frames or animation ticks.
+  let last=performance.now(),playing=false;
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    const pausedModal = game.state === 'draft' || game.state === 'paused' || game.state === 'over';
-    if (game.state === 'menu') {
-      if (now - lastMenuRender >= 66 || lastRenderedState !== 'menu') {
-        lastMenuRender = now;
-        game.update(0.066, input);
-        game.render(input);
-      }
-    } else if (!pausedModal) {
-      game.update(dt, input);
+    const raw=Math.max(0,(now-last)*.001);
+    last=now;
+    if(game.state==='playing' && !document.hidden && !contextLost){
+      if(playing)renderer.sampleFrame(raw);
+      const dt=Math.min(playing?raw:1/60,.0667);
+      const steps=Math.max(1,Math.ceil(dt*30-.01));
+      for(let i=0;i<steps && game.state==='playing';i++)game.update(dt/steps,input);
       game.render(input);
-    } else if (lastRenderedState !== game.state) {
-      ui.updateHud(game, true);
+      playing=game.state==='playing';
+    } else {
+      playing=false;
+      if((game.state==='draft'||game.state==='route')&&!document.hidden) audio.updateMusic(Math.min(.05,raw),false,false,!!game.boss,{draft:true});
     }
-    lastRenderedState = game.state;
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

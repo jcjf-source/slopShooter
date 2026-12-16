@@ -6,21 +6,23 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <title>Slop Shooter — 3D Endless Horde Defence</title>
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <title>Slop Shooter — Infinite Horde Defence</title>
+  <meta name="theme-color" content="#07131b">
+  <link rel="icon" type="image/svg+xml" href="./assets/emblem.svg">
+  <link rel="preload" href="./assets/vanguard.webp" as="image">
+  <link rel="preload" href="./assets/vendor/barlow-800.woff2" as="font" type="font/woff2" crossorigin>
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three": "./assets/vendor/three.js"
       }
     }
   </script>
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
-  <link rel="stylesheet" href="./styles.css?v=2026.12.07.4">
+  <link rel="modulepreload" href="./assets/vendor/three.js">
+  <link rel="stylesheet" href="./styles.css?v=2026.12.16.1">
   <script>
     (function () {
-      var APP_VER = '2026.12.07.4';
+      var APP_VER = '2026.12.16.1';
       if (location.protocol === 'file:') return;
       fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -40,127 +42,152 @@
   <canvas id="uiCanvas"></canvas>
 
   <div id="hud" class="hidden">
-    <!-- Top Crest Header: Wave + Squad -->
-    <div class="hudHeader">
-      <div class="hudWaveBlock">
-        <div class="hudLbl goldLbl" id="hBiome">SUNLIT BRIDGE</div>
-        <div class="hudWaveVal">WAVE <span id="hWave">1</span></div>
+    <section class="telemetry">
+      <div class="waveTop">
+        <div><div id="hBiome" class="label">CYBER CORRIDOR</div><strong>Wave <span id="hWave">1</span></strong></div>
+        <div class="headcount"><i data-icon="soldier"></i><span id="hSoldiers">8</span></div>
       </div>
-      <div class="hudSquadBlock">
-        <div class="hudLbl">SQUAD</div>
-        <div class="hudSquadVal">⚔ <span id="hSoldiers">5</span></div>
+      <div class="track waveTrack"><div id="hWaveFill"></div></div>
+      <div class="weapon" id="hWeaponCard"><i id="hWeaponIcon"></i><div><b id="hWeapon">Pulse Rifle</b>
+        <div class="minor" id="hWeaponR">Common · MK I</div></div><span id="hMods"></span></div>
+      <div class="gunState"><small id="gunAction"></small><div class="track"><div id="gunFill"></div></div></div>
+      <div class="metrics">
+        <div class="coins"><i data-icon="coin"></i><span id="hCoins">0</span></div>
+        <div><span id="hDps">0</span><small>DPS</small></div>
+        <div><span id="hScore">0</span><small>PTS</small></div>
       </div>
-    </div>
-
-    <!-- Equipped Weapon Crest -->
-    <div class="hudWeapon" id="hWeaponCard">
-      <div class="hudWeaponTop">
-        <span class="rarPill" id="hWeaponR">Common · MK I</span>
-      </div>
-      <div class="hudWeaponName" id="hWeapon">Pulse Rifle</div>
-      <div class="hudWeaponMods" id="hMods">★ CRIT · ⚠ -ROF</div>
-    </div>
-
-    <!-- Primary Telemetry Grid (DPS / Coins / Score) -->
-    <div class="hudMetrics">
-      <div class="hudMetric">
-        <div class="hudLbl">EST. DPS</div>
-        <div class="hudMetricVal cyan" id="hDps">0</div>
-      </div>
-      <div class="hudMetric">
-        <div class="hudLbl">COINS</div>
-        <div class="hudMetricVal gold" id="hCoins">0</div>
-      </div>
-      <div class="hudMetric">
-        <div class="hudLbl">SCORE</div>
-        <div class="hudMetricVal" id="hScore">0</div>
-      </div>
-    </div>
-
-    <!-- Command Level & XP Bar -->
-    <div class="hudXpRow">
-      <div class="hudXpTop">
-        <span class="hudLbl">COMMAND LEVEL</span>
-        <span class="hudLvVal gold" id="hLevel">LV 1</span>
-      </div>
-      <div class="xp"><div id="hXp"></div></div>
-    </div>
-
-    <!-- Unified Earned Build Stats Matrix -->
-    <div id="buildStats" class="hidden">
-      <div class="bPill" id="bsDmg"><span class="bl">DMG</span><b id="bvDmg">×1.00</b></div>
-      <div class="bPill" id="bsRof"><span class="bl">ROF</span><b id="bvRof">×1.00</b></div>
-      <div class="bPill" id="bsCrit"><span class="bl">CRIT</span><b id="bvCrit">8%</b></div>
-      <div class="bPill" id="bsCdmg"><span class="bl">CDMG</span><b id="bvCdmg">×2.0</b></div>
-      <div class="bPill" id="bsMulti"><span class="bl">SHOTS</span><b id="bvMulti">×1</b></div>
-      <div class="bPill" id="bsArmor"><span class="bl">ARMOUR</span><b id="bvArmor">0</b></div>
-      <div class="bPill" id="bsSpeed"><span class="bl">SPD</span><b id="bvSpeed">100%</b></div>
+      <div class="xpRow"><span id="hLevel">LV 1</span><div class="track"><div id="hXp"></div></div></div>
+    </section>
+    <div id="fieldNote"></div>
+    <div id="powers"></div>
+    <div id="combo" class="hidden"></div>
+    <div id="bossBar" class="hidden">
+      <div id="bossName">BOSS</div>
+      <div class="track" id="bossTrack"><div id="bossFill"></div></div>
+      <div id="bossBarMeta"><span id="bossHpTxt"></span><span id="bossBarsTxt"></span></div>
     </div>
   </div>
-
   <div id="topBtns" class="hidden">
-    <button id="btnMusic" title="Toggle Synth Beat">🎵</button>
-    <button id="btnMute" title="Mute (M)">🔊</button>
-    <button id="btnPause" title="Pause (P / Esc)">⏸</button>
+    <button id="btnMusic" class="square" title="Toggle music" aria-label="Toggle music" data-icon="music"></button>
+    <button id="btnMute" class="square" title="Mute (M)" aria-label="Mute sound" data-icon="sound"></button>
+    <button id="btnPause" class="square" title="Pause (P / Esc)" aria-label="Pause" data-icon="pause"></button>
   </div>
-
-  <div id="combo" class="hidden"></div>
-  <div id="powers"></div>
-
-  <div id="bossBar" class="hidden">
-    <div id="bossName">BOSS</div>
-    <div id="bossTrack"><div id="bossFill"></div></div>
-    <div id="bossBarMeta"><span id="bossHpTxt"></span><span id="bossBarsTxt"></span></div>
-  </div>
-
+  <section id="rangeUI" class="hidden" aria-label="Firing range">
+    <div class="trialTop">
+      <button id="rangeExit"><i data-icon="back"></i>Exit range</button>
+      <button id="rangeSolo" aria-pressed="false" title="Hear the weapon in isolation"><i data-icon="sound"></i>Solo</button>
+    </div>
+    <div class="trialStats">
+      <small>Firing range</small>
+      <div class="trialTitle"><h2 id="trialWeapon"></h2><b id="trialDps"></b><small>DPS</small></div>
+      <div class="gunState"><small id="trialAction"></small><div class="track"><div id="trialFill"></div></div></div>
+      <img id="trialArt" alt="">
+      <div id="trialNotes"><p id="trialPro"></p><p id="trialCon"></p></div>
+    </div>
+    <div class="trialOptions">
+      <button data-trial="target"><i data-icon="cross"></i><span>Targets<b id="trialTarget"></b></span></button>
+      <button data-trial="distance"><i data-icon="dash"></i><span>Distance<b id="trialDistance"></b></span></button>
+      <button data-trial="grade"><i data-icon="star"></i><span>Rarity<b id="trialGrade"></b></span></button>
+      <button data-trial="size"><i data-icon="soldier"></i><span>Squad<b id="trialSize"></b></span></button>
+      <button data-trial="mod" title="Cycle through stock and both mastery mods (B)"><i data-icon="loadout"></i><span>Mod<b id="trialMod"></b></span><i data-icon="arrow"></i></button>
+    </div>
+    <div id="trialSelect" aria-label="Test a weapon"></div>
+  </section>
   <div id="banner"><h2></h2><p></p></div>
-  <div id="toasts"></div>
+  <div id="toasts" aria-live="polite"></div>
 
   <div id="actionBar" class="hidden">
-    <button class="actBtn" id="btnRecruit">RECRUIT<small id="recruitCost">30 coins · [F]</small></button>
-    <button class="actBtn" id="btnAutoRecruit">AUTO-RECRUIT<small id="autoRecruitTxt">OFF · [R]</small></button>
-    <button class="actBtn" id="btnOverdrive">OVERDRIVE<small id="odTxt">0%</small></button>
-    <button class="actBtn" id="btnAutoAim">AUTO-AIM<small id="autoAimTxt">OFF · [T]</small></button>
-    <button class="actBtn" id="btnAutoDraft">AUTO-PERKS<small id="autoDraftTxt">MANUAL · [G]</small></button>
+    <div class="manual">
+      <button id="btnRecruit" class="actBtn"><i data-icon="recruit"></i><span>Recruit<small id="recruitCost"></small></span><kbd>F</kbd></button>
+      <button id="btnSwap" class="actBtn"><i id="swapIcon"></i><span>Swap<small id="swapTxt"></small></span><kbd>Q</kbd></button>
+      <button id="btnDash" class="actBtn"><i data-icon="dash"></i><span>Dash<small id="dashTxt">Ready</small></span><kbd>Space</kbd></button>
+      <button id="btnOverdrive" class="actBtn"><i data-icon="bolt"></i><span>Overdrive<small id="odTxt">0%</small></span><kbd>E</kbd></button>
+    </div>
+    <div class="auto">
+      <button id="btnAutoRecruit" title="Auto-recruit (R)"><i data-icon="recruit"></i><span>Auto-recruit</span><small id="autoRecruitTxt">Off</small></button>
+      <button id="btnAutoAim" title="Auto-aim (T)"><i data-icon="cross"></i><span>Auto-aim</span><small id="autoAimTxt">On</small></button>
+      <button id="btnAutoDraft" title="Auto-perks (G)"><i data-icon="cards"></i><span>Auto-perks</span><small id="autoDraftTxt">Off</small></button>
+    </div>
   </div>
 
-  <!-- Main Menu -->
-  <div id="menu" class="overlay">
-    <h1>SLOP SHOOTER</h1>
-    <h3>INFINITE HORDE DEFENCE</h3>
-    <div id="glWarn" class="hidden" style="color:#ff5d73;margin-bottom:10px;font-weight:800">
-      WebGL2 is disabled or unavailable in this browser. Enable hardware acceleration for 3D rendering.
+  <main id="menu">
+    <div class="keyArt"></div>
+    <div class="ash" aria-hidden="true"></div>
+    <header class="mast">
+      <button class="identity" id="btnProfile" title="Career &amp; codex">
+        <img alt="" src="./assets/emblem.svg">
+        <span><small id="profileRank">RANK 01</small><b id="profileName">Recruit</b>
+        <span class="rankTrack"><span id="rankXP"></span></span></span>
+      </button>
+      <div class="tools">
+        <button id="menuMedals" title="Open armoury"></button>
+        <button class="square" id="menuSound" aria-label="Toggle sound" title="Mute (M)" data-icon="sound"></button>
+        <button class="square" id="menuSettings" aria-label="Settings" title="Settings" data-icon="settings"></button>
+      </div>
+    </header>
+
+    <section class="launch">
+      <div class="brand">
+        <h1><img src="./assets/wordmark.svg" alt="Slop Shooter"></h1>
+        <h3>Infinite horde defence</h3>
+      </div>
+      <div class="actions">
+        <button id="btnMode" class="modeSelect" aria-label="Select mode and sector">
+          <i id="modeIcon" data-icon="horde"></i><b id="modeTitle">Endless horde</b>
+          <span id="sectorLabel">Wave 01</span><i data-icon="arrow"></i>
+        </button>
+        <button class="deploy" id="btnPlay" disabled><i data-icon="play"></i><b id="deployLabel">Loading</b><span class="slats"></span><i data-icon="double"></i></button>
+        <div class="sideBySide">
+          <button class="subAction" id="btnLoadout"><i data-icon="loadout"></i>Loadout</button>
+          <button class="subAction" id="btnShop1"><i data-icon="armoury"></i>Armoury<span class="dot hidden" id="shopReady"></span></button>
+        </div>
+        <div id="glWarn" class="hidden">WebGL 2 is unavailable. Enable hardware acceleration or open the game in a WebGL 2 browser.</div>
+      </div>
+    </section>
+    <footer class="deckFooter">
+      <div id="bestTxt"></div>
+      <nav>
+        <button id="btnRange" title="Firing range"><i data-icon="cross"></i>Range</button>
+        <button id="btnDaily"><i data-icon="calendar"></i>Daily breach</button>
+        <button id="btnCodex"><i data-icon="guide"></i>Codex</button>
+        <button id="btnHelp" aria-label="How to play"><i data-icon="help"></i><span>How to play</span></button>
+      </nav>
+    </footer>
+  </main>
+
+  <section id="hangar" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="hangarTitle">
+    <div class="frame">
+      <header class="frameBar"><h2 id="hangarTitle"></h2>
+        <span class="label" id="hangarNote"></span>
+        <button class="square" aria-label="Close" id="btnCloseHangar" data-icon="close"></button>
+      </header>
+      <div class="tabs" id="hangarNav"></div>
+      <section class="scrollPane" id="hangarBody"></section>
+      <footer id="hangarFooter"></footer>
     </div>
-    <div class="panel">
-      <div><b>Move:</b> WASD / Arrows &nbsp;·&nbsp; <b>Aim:</b> Mouse (auto-fires)</div>
-      <div><b>Shootable Gates:</b> Blast upgrade gates to evolve their tier &amp; rarity before claiming them!</div>
-      <div><b>Overdrive [E]:</b> Charge on kills, unleash 2.2× fire rate &amp; massive damage surge</div>
-      <div><b>Level-Up Perks:</b> Pick roguelite synergies (<b>1/2/3</b> or toggle Auto-Perks <b>[G]</b>) · <b>Auto-Recruit [R]</b></div>
-      <div><b>Infinite Scaling:</b> Sector Warps every 10 levels, Mega-Bosses every 25, Ascension at Lv 50+</div>
-    </div>
-    <div class="sectorBox" id="sectorList"></div>
-    <div>
-      <button class="btn" id="btnPlay">DEPLOY</button>
-      <button class="btn purpleBtn small" id="btnShop1">ARMOURY &amp; ASCENSION</button>
-    </div>
-    <div class="menuChips" id="menuMedals"></div>
-    <div class="menuBest" id="bestTxt"></div>
-  </div>
+  </section>
+
+  <section id="routeMenu" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="routeTitle">
+    <div class="routeHead"><small id="routeWaves"></small><h1 id="routeTitle">Choose your route</h1></div>
+    <div id="routes"></div>
+    <p>Complete the objective and survive the sector to claim the reward.</p>
+  </section>
 
   <!-- Level Up Draft Modal -->
-  <div id="draftModal" class="overlay hidden">
+  <div id="draftModal" class="overlay hidden" role="dialog" aria-label="Choose one perk">
     <div class="draftHead">
       <h1>TACTICAL UPGRADE</h1>
       <div class="draftSub" id="draftSub">CHOOSE A SYNERGY MODULE</div>
     </div>
     <div class="draftRow" id="draftRow"></div>
     <div class="draftActions">
-      <button class="btn alt small" id="btnReroll">🎲 REROLL (2) · [R]</button>
+      <button class="btn alt small" id="btnReroll">Reroll</button>
+      <button class="btn alt small" id="btnDraftAuto"><i data-icon="cards"></i>Auto-perks <kbd>G</kbd></button>
     </div>
   </div>
 
   <!-- Armory / Ascension / Achievements -->
-  <div id="shop" class="overlay hidden">
+  <div id="shop" class="overlay hidden" role="dialog" aria-label="Armoury">
     <div class="shopFrame">
       <div class="shopBar">
         <h2 class="shopTitle">ARMOURY</h2>
@@ -201,31 +228,51 @@
     </div>
   </div>
 
-  <!-- Pause -->
-  <div id="pauseMenu" class="overlay hidden">
-    <h1>PAUSED</h1>
-    <h3>SYSTEMS ON STANDBY</h3>
-    <div>
-      <button class="btn" id="btnResume">RESUME</button>
-      <button class="btn alt" id="btnRestart1">RESTART</button>
-      <button class="btn alt small" id="btnMenu1">END RUN · MAIN MENU</button>
+  <section id="pauseMenu" class="overlay hidden" role="dialog" aria-label="Paused">
+    <div class="summary">
+      <div class="kicker" id="pauseStage"></div>
+      <h1>Paused</h1>
+      <div id="pauseObjective"></div>
+      <div id="buildStats"></div>
+      <div class="lineup" id="pauseBuild"></div>
+      <button class="btn" id="btnResume"><i data-icon="play"></i>Resume</button>
+      <div class="row">
+        <button class="btn alt" id="pauseSettings"><i data-icon="settings"></i>Settings</button>
+        <button class="btn alt" id="pauseHelp"><i data-icon="guide"></i>Field guide</button>
+      </div>
+      <div class="row">
+        <button class="link" id="btnRestart1">Restart</button>
+        <button class="link" id="btnMenu1">End run</button>
+      </div>
     </div>
-  </div>
-
-  <!-- Game Over -->
-  <div id="overMenu" class="overlay hidden">
-    <h1 class="loss">SQUAD LOST</h1>
-    <h3>YOUR LEGION HAS FALLEN</h3>
-    <div id="overBanner" class="overBanner hidden"></div>
-    <div class="stats" id="overStats"></div>
-    <div id="overTeaser" class="overTeaser hidden"></div>
-    <div>
-      <button class="btn" id="btnRestart2">REDEPLOY</button>
-      <button class="btn purpleBtn small" id="btnShop2">ARMOURY &amp; ASCENSION</button>
-      <button class="btn alt small" id="btnMenu2">MAIN MENU</button>
+  </section>
+  <section id="victoryMenu" class="overlay hidden" role="dialog" aria-label="Core breach">
+    <div class="summary">
+      <div class="kicker">Wave 100 complete</div>
+      <h1>Core breached</h1>
+      <p>The Overlord has fallen. Bank your medals or take your entire squad into endless Overrun.</p>
+      <button class="btn" id="btnContinue">Continue to wave 101<i data-icon="double"></i></button>
+      <button class="btn alt" id="btnBank">Bank rewards</button>
     </div>
-  </div>
+  </section>
+  <section id="overMenu" class="overlay hidden" role="dialog" aria-label="Run summary">
+    <div class="summary">
+      <div class="kicker" id="runTitle"></div>
+      <h1 id="overTitle">Squad lost</h1>
+      <div id="overBanner" class="overBanner hidden"></div>
+      <div class="stats" id="overStats"></div>
+      <div id="overTeaser" class="overTeaser hidden"></div>
+      <div class="row">
+        <button class="btn" id="btnRestart2"><i data-icon="replay"></i>Redeploy</button>
+        <button class="btn hidden" id="btnNextOp">Next op <i data-icon="arrow"></i></button>
+      </div>
+      <div class="row">
+        <button class="btn alt" id="btnShop2">Armoury</button>
+        <button class="btn alt" id="btnMenu2">Main menu</button>
+      </div>
+    </div>
+  </section>
 
-  <script type="module" src="./src/main.js?v=2026.12.07.4"></script>
+  <script type="module" src="./src/main.js?v=2026.12.16.1"></script>
 </body>
 </html>

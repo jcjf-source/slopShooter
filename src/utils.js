@@ -17,11 +17,11 @@ export const lerp = (a, b, t) => a + (b - a) * t;
 export const dist2 = (x1, y1, x2, y2) => (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1);
 export const pick = (arr) => arr[(Math.random() * arr.length) | 0];
 
-export function weightedPick(items, weightFn) {
+export function weightedPick(items, weightFn, random = Math.random) {
   let total = 0;
   for (let i = 0; i < items.length; i++) total += Math.max(0, weightFn(items[i]));
   if (total <= 0) return items[0];
-  let r = Math.random() * total;
+  let r = random() * total;
   for (let i = 0; i < items.length; i++) {
     r -= Math.max(0, weightFn(items[i]));
     if (r <= 0) return items[i];
