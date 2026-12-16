@@ -1,3 +1,6 @@
+import { threatLabel, adaptHorde, siegeHit, supplyChance, warpScale } from './pressure.js';
+import { planSortie, tickSortie, sortieWindow } from './specialists.js';
+import { frontAxis, configureLanes, laneAt, laneBounds, gateLane, canHit, clampEnemyX, bankFronts } from './lanes.js';
 import { planFlank, tickFlank, drawFlank } from './flanks.js';
 import { courses, settleRoute, pullWell, drawSectorStrike } from './routes.js';
 import { pelletCount } from './mods.js';
@@ -20,6 +23,7 @@ const SEP_SMALL_R = 26;
 const SEP_CELL = 40;
 const MAX_BULLETS = 820;
 const MAX_DRONES = 18;
+const DRONE_PROFILE = { effCrit:0, effCritMult:1 };
 const MAX_ENEMY_BULLETS = 450;
 const PARTICLE_LIMITS = [240,540,1050];
 const MAX_RINGS = 80;
@@ -28,8 +32,6 @@ const MAX_LIVE_ENEMIES = 1800;
 // Sector Warp build snapshots (save.warpSnaps[level])
 // Kept as base + in-run parts so weapon anti-synergies (which only punish in-run excess) survive a restore
 const BASE_SPLIT_STATS = ['damage', 'fireRate', 'crit', 'critMult'];
-// Fallback warp damage grows with enemy HP to this power (fitted at 0.57-0.71 for Lv 11-101 in a headless sim)
-const WARP_CATCHUP_EXP = 0.72;
 // Crowd-clear perks every warped run is guaranteed, raised to a wave-scaled minimum level
 const WARP_CLEAR_KIT = ['chain', 'execute', 'pierce_all'];
 // Seconds after warping in over which the spawn rate ramps up to full
@@ -141,6 +143,7 @@ export class Game {
   }
 
   _resetRuntime(range = null) {
+    this.renderer.setSplit?.(false);
     this.range = range;
     this.hitstop = 0;
     this.shake = 0;
@@ -342,9 +345,9 @@ export class Game {
     this.renderer.setBiome(this.biome);
   }
 
-  startRange(id = this.plan.kit, returnPage = '', variant=0) {
+  startRange(id = this.plan.kit, returnPage = '', variant=0, twin=false) {
     if (this.state !== 'menu' || !this.renderer.supported) return;
-    const range=new RangeSession(id,returnPage);
+    const range=new RangeSession(id,returnPage,twin);
     range.variant=[1,2].includes(variant)?variant:0;
     range.setup(this);
   }
@@ -353,6 +356,7 @@ export class Game {
     if (!this.range) return;
     this.audio.setSolo?.(false);
     this.audio.stopWeapon?.();
+    if (this.run.split) this.renderer.setSplit?.(false);
     this.range = null;
     this.state = 'menu';
     this.ui.syncOverlays();
@@ -466,7 +470,8 @@ export class Game {
       s[k] = MULT_STATS.includes(k) ? s[k] * v : s[k] + v;
     }
     s.moveSpeed = Math.min(2.8, s.moveSpeed);
-    s.armor = Math.min(30, s.armor);
+    // Plating stacks above the gate limit. Preserve it on a warp as well.
+    s.armor = clamp(s.armor, 0, 54);
     s.multi = Math.min(MAX_MULTI, s.multi);
     for (const [k, v] of Object.entries(snap.perks || {})) {
       if (typeof this.perks[k] === 'number' && Number.isFinite(v)) this.perks[k] += v;
@@ -486,8 +491,7 @@ export class Game {
     return { damage: sp.damage || 0, fireRate: sp.fireRate || 0, crit: sp.crit || 0, critMult: sp.critMult || 0 };
   }
 
-  // No saved build (older saves): the old flat boost plus base damage that tracks enemy HP, plus free drafts.
-  // Exponent fitted in a headless sim: the extra damage needed to clear warp level w grows ~ (hp(w)/hp(1))^0.6-0.7.
+  // For old saves without a snapshot, calibrate an unupgraded formation to the new wave curve.
   _applyWarpFallback() {
     const w = this.wave;
     const warpLvl = this.save.asc.asc_warp || 0;
@@ -497,9 +501,7 @@ export class Game {
     this.weaponMk += extraMk;
     this.squad.add(extraSoldiers);
     this.weaponRar = Math.max(this.weaponRar, Math.min(RARITIES.length - 1, Math.floor(w / 25)));
-    const hpRatio = waveScale(w).hp / waveScale(1).hp;
-    const catchUp = Math.pow(hpRatio, WARP_CATCHUP_EXP);
-    this.stats.damage = Math.min(1e120, this.stats.damage * Math.pow(1.012, Math.min(w, 500)) * warpMult * catchUp);
+    this.stats.damage = Math.min(1e120, this.stats.damage * warpMult * warpScale(w));
 
     const drafts = Math.min(40, Math.floor(Math.sqrt(w - 1) * 2.5));
     this.level = 1 + drafts;
@@ -558,8 +560,19 @@ export class Game {
   startWave(n) {
     this.wave = n;
     this.phase = 'wave';
+    configureLanes(this,n);
+    const losses = this.run.lossesThisWave;
     const isBoss = planWave(this, n);
+    adaptHorde(this, losses);
+    const p=this.run.pressure;
+    if(p?.changed || p?.extraChange) {
+      const rises=(p.changed||p.extraChange)>0;
+      this.ui.toast('HORDE ADAPTATION',(rises?'Threat rises to ':'Threat falls to ')+threatLabel(p),
+        p.changed ? rises?'Faster, tougher enemies':'Reinforcements slow down' :
+          rises?'Extra armour after a clean streak':'Extra armour reduced');
+    }
     this.run.flank=planFlank(this.run,n);
+    this.run.sortie=planSortie(this.run,n);
     const biome = this.biome;
     const arch = this.waveArchetype;
     this.gates.length = 0;
@@ -582,7 +595,7 @@ export class Game {
     if (!this.run.mission && n % 10 === 1 && n > 1 && n !== this.runStartWave) this._recordWarpSnap(n);
 
     // Gate position and type are drawn independently of combat random numbers.
-    // Spawn 3 right-side gates on regular waves (4 on boss waves): 1 Counter-Pick Weapon Gate + Upgrade Gates
+    // One counter-pick weapon on the belt. Boss waves add a fourth gate.
     const minRar = this.pendingBossReward ? Math.min(4, 2 + Math.floor(n / 25)) : 0;
     this.pendingBossReward = false;
     const usedIds = [];
@@ -606,6 +619,9 @@ export class Game {
         this.boss.getName(),
         '#ff3868'
       );
+    } else if (this.run.split) {
+      this.renderer.triggerPortalSurge?.(1.1);
+      this.showBanner('TWIN RIFTS', 'WAVE '+n+' · TWO FRONTS · CENTRE GATES', '#ffbc6e');
     } else if (arch && n % 2 === 0) {
       this.showBanner(arch.name, `WAVE ${n} · ${arch.hint}`, arch.color);
     } else if (n % 10 === 1 && n > 1) {
@@ -743,11 +759,12 @@ export class Game {
       dist2(sq.x,sq.y,b.chargeTargetX,b.chargeTargetY) < 95*95;
     const dodgeSweep = b?.sweepTimer > 0 && segmentDistance2(sq.x,sq.y,b.x,b.y,
       b.x + Math.cos(b.sweepAng)*900,b.y + Math.sin(b.sweepAng)*900) < 64*64;
-    return nearShot||nearStrike||dodgeCharge||dodgeSweep;
+    return nearShot||nearStrike||dodgeCharge||dodgeSweep||sortieWindow(this);
   }
 
   triggerDash(axis) {
     if (this.state !== 'playing' || this.squad.dashCd > 0) return;
+    if (this.run.goTo) axis=frontAxis(this,axis);
     let dx = axis.x, dy = axis.y;
     if (Math.hypot(dx, dy) < 0.1) {
       // Dash toward aim direction if standing still
@@ -803,7 +820,7 @@ export class Game {
     this.overdrive = 5.5;
     if (this.perkLevels.barrage) {
       for (let i=0;i<6;i++) this.delayedBlasts.push({
-        delay: .1+i*.28, x: 142+92*(i%2), y: 498-i*198,
+        delay: .1+i*.28, x: this.run.split ? 109+422*(i%2) : 142+92*(i%2), y: 498-i*198,
         radius: 188, dmg: this.estimateDps()*.84, rgb: [1,.46,.08],
       });
     }
@@ -842,7 +859,8 @@ export class Game {
   addXp(rawAmount) {
     // Bound progression by kills in extreme sectors: a single huge coin
     // multiplier must not allocate millions of queued level-ups.
-    if(this.run.levelsThisWave>=5)return;
+    const cap = this.run.pressure ? Math.min(5,1+Math.ceil((this.wave-1)/15)) : 5;
+    if(this.run.levelsThisWave>=cap)return;
     this.xp += Math.min(this.xpNext*.12,rawAmount*this.stats.xpMult*(this.level===1?2.6:this.level<8?1.55:1));
     while (this.xp >= this.xpNext) {
       this.xp -= this.xpNext;
@@ -1018,9 +1036,8 @@ export class Game {
     const origins = Math.min(tuning==='fork' ? 3 : ray ? 4 : w.id === 'rocket' ? 9 : 22, budget, Math.max(figs.length,Math.min(10,this.squad.count)));
     const perOrigin=tuning==='fork'?3:Math.min(slots,Math.floor(budget/origins));
     const weight=slots*Math.min(MAX_GUNS,figs.length)/(origins*perOrigin);
-    const lane = this.squad.x < DIVIDER_X ? 'left' : 'right';
-    const laneMinX = lane === 'left' ? 22 : DIVIDER_X + DIVIDER_HALF_W + 4;
-    const laneMaxX = lane === 'left' ? DIVIDER_X - DIVIDER_HALF_W - 4 : W - 22;
+    const lane=laneAt(this,this.squad.x);
+    const {muzzleMin:laneMinX, muzzleMax:laneMaxX}=laneBounds(this,lane);
 
     // Keep the weapon hue through Overdrive. Rarity and charge raise its
     // intensity without turning the entire squad's fire the same colour.
@@ -1045,7 +1062,7 @@ export class Game {
 
     const ghost = this.run.kit==='sniper' && serial%4===0;
     const bRail = ghost || (this.weaponId === 'sniper' && this.weaponRar >= 3);
-    if(primary && this.perkLevels.tempest && serial%5===0 && lane==='left'){
+    if(primary && this.perkLevels.tempest && serial%5===0 && !gateLane(this,lane)){
       const x=this.squad.x;
       this.beams.push({x,y:this.squad.y,dx:0,dy:-1,len:1680,width:23,rgb:[.13,.68,1],coreRgb:[.85,1,1],life:.28,maxLife:.28,rings:7});
       const hit=this.estimateDps()*.42;
@@ -1192,7 +1209,7 @@ export class Game {
     if (this.bullets.length >= MAX_BULLETS) return;
     this.bullets.push({
       x, y, vx, vy, dmg, life, pierce, blast, rgb, width, len,
-      lane: flags.lane || (x < DIVIDER_X ? 'left' : 'right'),
+      lane: flags.lane || laneAt(this,x),
       weaponId: flags.weaponId || this.weaponId, tuning: flags.tuning,
       rail: !!flags.rail,
       ray: !!flags.ray, h: flags.h || 20, prof: flags.prof, fi: flags.fi || 0,
@@ -1229,7 +1246,7 @@ export class Game {
 
     if (dmg <= 0) return;
     const r2 = radius * radius;
-    const blastLeft = x < DIVIDER_X;
+    const blastLane = laneAt(this,x);
     const power = dmg*this.stats.blastMult;
     const elitePower=power*this.stats.bossDmg;
     const burn=this.perks.burn;
@@ -1239,11 +1256,11 @@ export class Game {
       if (i >= this.enemies.length) i = this.enemies.length - 1;
       const e = this.enemies[i];
       if (!e || e === exclude || e.entering || dist2(x,y,e.x,e.y)>r2) continue;
-      if (y <= DIVIDER_Y_MAX && e.y <= DIVIDER_Y_MAX && (e.x < DIVIDER_X) !== blastLeft) continue;
+      if (y <= DIVIDER_Y_MAX && !canHit(this,blastLane,e)) continue;
       const hit = e.elite ? elitePower : power;
       // Secondary splash cannot crit or proc chains. Once the label pool
       // fills, surviving grunts only need the hit flash and stacked burn.
-      if (e.hp>hit && !e.def.colossus && !this.range && (this.hideNumbers || this.floatTexts.length>=9)) {
+      if (e.hp>hit && !e.def.colossus && !e.def.specialist && !this.range && (this.hideNumbers || this.floatTexts.length>=9)) {
         e.hp-=hit;
         e.flash=.09;
         if(burn>0){
@@ -1253,9 +1270,9 @@ export class Game {
         }
       } else this._damageEnemy(e,hit,0,true);
     }
-    if (this.boss && this.boss !== exclude && !(y <= DIVIDER_Y_MAX && !blastLeft)) {
+    if (this.boss && this.boss !== exclude && !(y <= DIVIDER_Y_MAX && gateLane(this,blastLane))) {
       if (dist2(x, y, this.boss.x, this.boss.y) <= (radius + this.boss.radius) ** 2) {
-        this.boss.takeDamage(dmg * this.stats.blastMult * this.stats.bossDmg, this);
+        this.boss.takeDamage(this.run.pressure ? siegeHit(this.boss, elitePower, this.time, true) : elitePower, this);
       }
     }
   }
@@ -1270,6 +1287,14 @@ export class Game {
       });
     }
 
+    if ((e.def.colossus || (e.def.specialist && this.wave>=11)) && this.run.pressure) {
+      rawDmg = siegeHit(e, rawDmg, this.time, noRecurse);
+    } else if (this.run.routed && !noRecurse && rawDmg>0 && !e.def.specialist && !(e.breakUntil>this.time)) {
+      // An exhausted rear guard still needs direct hits to finish. Rate-limit
+      // the bonus so a single spread cannot trigger it once per pellet.
+      rawDmg+=e.maxHp*.14;
+      e.breakUntil=this.time+.14;
+    }
     // Each shattered layer exposes more of the Colossus core.
     if (e.def.colossus && (e.breakStage || 0) > 0) rawDmg *= 1 + e.breakStage * 0.25;
 
@@ -1286,7 +1311,7 @@ export class Game {
         e.breakStage = newStage;
         e.salvoPause = 0;
         e.salvoShots = 0;
-        e.stunTimer = 1.25;
+        e.stunTimer = this.run.pressure ? .4 : 1.25;
         this.addShake(5.5);
         if (this.audio.armorBreak) this.audio.armorBreak(newStage);
         else this.audio.explode(false);
@@ -1317,8 +1342,10 @@ export class Game {
       e.burnDmg = Math.min(1e120, (e.burnDmg || 0) + rawDmg * 0.14 * this.perks.burn);
     }
 
-    // Blood Frenzy Duo Synergy: Hyper-Crits have a 15% chance to instantly recruit +1 Trooper
-    if (critLv >= 2 && this.duos.has('blood_frenzy') && this.roll() < 0.15) {
+    // Each enemy can supply one recruit in Horde. Repeated critical hits
+    // against a single durable target previously sustained an army forever.
+    if (critLv >= 2 && this.duos.has('blood_frenzy') && !e.frenzyPaid && this.roll() < .15) {
+      if(this.run.pressure)e.frenzyPaid=true;
       this.squad.add(1);
     }
 
@@ -1404,6 +1431,7 @@ export class Game {
     this.enemies.splice(idx, 1);
 
     this.kills++;
+    if(e.def.specialist)e.retire(this);
     this.combo++;
     this.run.combo=Math.max(this.run.combo,this.combo);
     if(this.run.kit==='machinegun' && this.kills%240===0)this.powers.shield=Math.max(1.4,this.powers.shield);
@@ -1416,7 +1444,7 @@ export class Game {
     // A chain reaction banks charge. Feed it to the meter over time so one
     // blast can't refill an active Overdrive. Cells and perfect dashes bypass it.
     if (this.overdrive<=0 && this.odCharge<100)
-      this.odPending=Math.min(100-this.odCharge, this.odPending+.34*this.stats.odCharge*comboBoost);
+      this.odPending=Math.min(100-this.odCharge, this.odPending+(this.run.pressure ? .11 : .34)*this.stats.odCharge*comboBoost);
     this.audio.kill(this.combo);
 
     // 60fps instanced 0.16s enemy death-pop (flash white + squash-pop silhouette)
@@ -1438,7 +1466,7 @@ export class Game {
     const comboMult = 1 + Math.min(5, Math.floor(this.combo / 10) * 0.45);
     this.score += Math.round(e.score * comboMult * (1 + 0.08 * this.wave));
     // Auto-collect XP immediately on kill (boosted at high kill combos!)
-    this.addXp(e.coins * 0.42 * this.stats.coinMult * comboBoost);
+    this.addXp(e.coins * (this.run.pressure ? .34 : .42 * this.stats.coinMult) * comboBoost);
 
     // Death sparks (extra spectacle + guaranteed power-up when felling a Siege Colossus!)
     if (e.def.colossus) {
@@ -1460,6 +1488,7 @@ export class Game {
     if (e.def.splits && this.enemies.length < MAX_LIVE_ENEMIES) {
       for (let k = -1; k <= 1; k++) {
         const child = new Enemy('runner', clamp(e.x + k * 18, 26, W - 26), e.y, this.diff, this.run.enemyRandom);
+        if (this.run.split) child.x=clampEnemyX(this,e,child.x);
         child.maxHp = e.maxHp * 0.28;
         child.hp = child.maxHp;
         child.scaleX *= 0.72; child.scaleY *= 0.72; child.scaleZ *= 0.72;
@@ -1468,13 +1497,14 @@ export class Game {
     }
 
     // Volatile Kills perk (queued into delayedBlasts to prevent call-stack overflow on 1,800-enemy chain reactions!)
+    const blastYield = Math.min(e.maxHp, this.diff.blastYield ?? Infinity);
     if (this.perks.explodeDeath > 0 && this.delayedBlasts.length < 48) {
       this.delayedBlasts.push({
         delay: 0.025,
         x: e.x,
         y: e.y,
         radius: 68,
-        dmg: e.maxHp * (0.28 + this.perks.explodeDeath * 0.14),
+        dmg: blastYield * (0.28 + this.perks.explodeDeath * 0.14),
         rgb: e.def.color,
         exclude: null,
       });
@@ -1487,7 +1517,7 @@ export class Game {
         x: e.x,
         y: e.y,
         radius: 95,
-        dmg: e.maxHp * 2.2,
+        dmg: blastYield * 2.2,
         rgb: [0.45, 0.85, 1.0],
         exclude: null,
       });
@@ -1505,7 +1535,7 @@ export class Game {
               x: e.x,
               y: e.y,
               radius: 82,
-              dmg: e.maxHp * 0.75,
+              dmg: blastYield * 0.75,
               rgb: [0.76, 0.36, 1.0],
               exclude: null,
             });
@@ -1536,8 +1566,9 @@ export class Game {
         }
       }
     }
-    const pwChance = (e.elite ? .076 : .0033) * this.stats.dropMult;
+    const pwChance = supplyChance(this,e);
     if (!this.run.rules.has('dark') && this.run.lootRandom() < pwChance && this.pickups.length < 52) {
+      if (this.run.pressure) this.run.pressure.nextDrop = this.run.time + 1.8;
       this.pickups.push(new Pickup(e.x, e.y, 'power', 1, (this.run.lootRandom() * POWERUPS.length) | 0));
     }
   }
@@ -1753,7 +1784,7 @@ export class Game {
       this.overdrive=Math.max(0,this.overdrive-dt);
       if(this.overdrive===0 && this.odCharge>=100)this.audio.overdriveReady?.();
     } else if (this.odPending>0 && this.odCharge<100) {
-      const amount=Math.min(this.odPending,dt*(25+Math.min(12,(this.stats.odCharge-1)*2)));
+      const amount=Math.min(this.odPending,dt*((this.run.pressure ? 10 : 25)+Math.min(12,(this.stats.odCharge-1)*2)));
       this.odCharge=Math.min(100,this.odCharge+amount);
       this.odPending-=amount;
       if(this.odCharge>=100)this.audio.overdriveReady?.();
@@ -1810,7 +1841,7 @@ export class Game {
         this.cryoPulseCd = Math.max(1.4, 3.5 - this.perks.cryoNova * 0.35);
         this.spawnRing(this.squad.x, this.squad.y, 180, [0.38, 0.72, 1.0], 0.45);
         const whiteout=this.perkLevels.whiteout;
-        if(whiteout)this.powers.freeze=Math.max(1.24,this.powers.freeze);
+        if(whiteout)this.powers.freeze=Math.max(1.24-.115*(this.run.pressure?.rank||0),this.powers.freeze);
         for (const e of this.enemies) {
           if (dist2(this.squad.x, this.squad.y, e.x, e.y) < (whiteout?960:185)**2) {
             e.slow = 2.0;
@@ -1822,6 +1853,7 @@ export class Game {
 
     // Wave Director
     if(this.phase==='wave' && this.run.flank)tickFlank(this,dt,MAX_LIVE_ENEMIES);
+    if(this.phase==='wave' && this.run.sortie)tickSortie(this,dt,MAX_LIVE_ENEMIES);
     this._updateDirector(dt);
     if (this.run.paid || this.state!=='playing') return;
 
@@ -1834,8 +1866,7 @@ export class Game {
       // Soft separation (heavy enemies resist being shoved by the crowd)
       const sepMult = 1 - (e.def.kbResist || 0);
       if (sepMult > 0) this._separate(e, sepMult, i);
-      const sepMaxX = e.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - e.radius : W - 22;
-      e.x = clamp(e.x, 22, sepMaxX);
+      e.x = clampEnemyX(this,e,e.x);
       if (!e.update(dt, this)) {
         const idx = this.enemies.indexOf(e);
         if (idx !== -1) this.enemies.splice(idx, 1);
@@ -1851,7 +1882,7 @@ export class Game {
         if(this.perkLevels.horizon) {
           this.explode(v.x,v.y,v.r,this.estimateDps()*.58,[.68,.17,1]);
           for(const e of this.enemies) if (dist2(e.x,e.y,v.x,v.y)<(v.r*1.5)**2) {
-            e.x=lerp(e.x,v.x,.38);e.y=lerp(e.y,v.y,.38);
+            e.y=lerp(e.y,v.y,.38);e.x=clampEnemyX(this,e,lerp(e.x,v.x,.38));
           }
         }
         continue;
@@ -1862,8 +1893,8 @@ export class Game {
         if (d2 < v.r * v.r && d2 > 4) {
           const d = Math.sqrt(d2);
           const pull = 140 * (1 - (e.def.kbResist || 0)) * dt;
-          e.x += (dx / d) * pull;
           e.y += (dy / d) * pull;
+          e.x = clampEnemyX(this,e,e.x+(dx/d)*pull);
         }
       }
     }
@@ -2009,13 +2040,13 @@ export class Game {
     }
     const useAuto = this.autoAim;
     if (useAuto) {
-      const inRightLane = this.squad.x >= DIVIDER_X;
+      const lane=laneAt(this,this.squad.x), belt=gateLane(this,lane);
       let best = null;
-      if (inRightLane) {
-        // Right lane auto-aim: defend against breached nearby enemies first, else pump closest Right gate
+      if (belt) {
+        // Defend the open apron first, then charge the nearest gate.
         let bestD2 = 200 * 200;
         for (const e of this.enemies) {
-          if (e.y <= DIVIDER_Y_MAX || e.x < 340) continue;
+          if (e.y <= DIVIDER_Y_MAX || (!this.run.split && e.x < 340)) continue;
           const d2 = dist2(this.squad.x, this.squad.y, e.x, e.y);
           if (d2 < bestD2) { bestD2 = d2; best = { x: e.x, y: e.y }; }
         }
@@ -2036,7 +2067,7 @@ export class Game {
           best = { x:target.x, y:target.y, d2:dist2(this.squad.x,this.squad.y,target.x,target.y)*.7 };
         }
         for (const e of this.enemies) {
-          if (e.entering || (e.y <= DIVIDER_Y_MAX && e.x >= DIVIDER_X)) continue;
+          if (e.entering || !canHit(this,lane,e)) continue;
           const d2 = dist2(this.squad.x, this.squad.y, e.x, e.y);
           if (!best || d2 < best.d2) best = { x: e.x, y: e.y, d2 };
         }
@@ -2047,7 +2078,8 @@ export class Game {
         this.aim.x=lerp(this.aim.x,best.x,track);
         this.aim.y=lerp(this.aim.y,best.y,track);
       } else {
-        this.aim.x = inRightLane ? clamp(this.squad.x, 420, 590) : clamp(this.squad.x, 60, 340);
+        this.aim.x = this.run.split ? laneBounds(this,lane).centre :
+          belt ? clamp(this.squad.x,420,590) : clamp(this.squad.x,60,340);
         this.aim.y = 120;
       }
     } else if (input.pointer.hasMoved) {
@@ -2059,17 +2091,17 @@ export class Game {
 
   _updateDrones(dt) {
     const sq = this.squad;
-    const inRightLane = sq.x >= DIVIDER_X;
-    const lane = inRightLane ? 'right' : 'left';
+    const lane=laneAt(this,sq.x), belt=gateLane(this,lane);
+    const bounds=laneBounds(this,lane);
     for (let i = 0; i < this.drones.length; i++) {
       const d = this.drones[i];
       d.ang += dt * 2.2;
       d.cd -= dt;
-      const dx = sq.x + Math.cos(d.ang) * 56;
+      const dx = clamp(sq.x+Math.cos(d.ang)*56,bounds.muzzleMin,bounds.muzzleMax);
       const dy = sq.y + Math.sin(d.ang) * 34;
       if (d.cd <= 0) {
         let tx = 0, ty = 0, found = false;
-        if (inRightLane) {
+        if (belt) {
           let bestD2 = 600 * 600;
           for (const gp of this.gates) {
             if (gp.slot.claimed || gp.y < SPAWN_FAR) continue;
@@ -2080,7 +2112,7 @@ export class Game {
           let bestD2 = this.perkLevels.hive ? 1850**2 : 480**2;
           if (this.boss) { bestD2 = dist2(dx, dy, this.boss.x, this.boss.y); tx = this.boss.x; ty = this.boss.y; found = true; }
           for (const e of this.enemies) {
-            if (e.entering || (e.y <= DIVIDER_Y_MAX && e.x >= DIVIDER_X)) continue;
+            if (e.entering || !canHit(this,lane,e)) continue;
             const ed2 = dist2(dx, dy, e.x, e.y);
             if (ed2 < bestD2) { bestD2 = ed2; tx = e.x; ty = e.y; found = true; }
           }
@@ -2091,7 +2123,8 @@ export class Game {
           this._spawnBullet(
             dx, dy, Math.cos(ang) * 1100, Math.sin(ang) * 1100,
             this.estimateDps() * 0.14 * this.dronePower/this.drones.length, this.perkLevels.hive ? 1.9 : .85, this.perkLevels.hive ? 6 : 1, 0, [0.24, 1.0, 0.6], 1.1, 1.3,
-            { lane, weaponId: 'laser' }
+            // The drone borrows the squad's average damage, already including crits.
+            { lane, weaponId: 'laser', prof: this.run.pressure ? DRONE_PROFILE : null }
           );
         } else {
           d.cd = 0.2;
@@ -2129,10 +2162,20 @@ export class Game {
           this.spawnTimer = Math.max(-.05,this.spawnTimer) + spawnRow(this,MAX_LIVE_ENEMIES);
         }
       }
+      if (this.run.pressure && !this.spawnQueue.length && !this.boss && this.enemies.length && !this.run.routed) {
+        this.run.rearguard+=dt;
+        if (this.run.rearguard>=8 && this.enemies.length<=12) {
+          this.run.routed=true;
+          const last=this.enemies.find(e=>!e.def.colossus && !e.def.specialist);
+          if (last) this.addFloatText(last.x,last.y,80,'LAST RANK WEAKENED','#ffd382',16);
+        }
+      }
       if (!this.spawnQueue.length && !this.enemies.length && !this.boss && this.state==='playing') {
         this.run.flank=null;
+        this.run.sortie=null;
         this.phase = 'checkpoint';
         this.phaseTimer = 2.6;
+        bankFronts(this);
         const complete=clearWave(this);
         settleRoute(this);
         if (complete) {
@@ -2174,7 +2217,7 @@ export class Game {
         if(!cell)continue;
         for(let j=0;j<cell.length;j++){
           const e=cell[j];
-          if(e.hp<=0 || e.entering || (b.lane==='right'&&e.y<=DIVIDER_Y_MAX))continue;
+          if(e.hp<=0 || e.entering || !canHit(this,b.lane,e))continue;
           const radius=e.radius+pad;
           const t=clamp(((e.x-ax)*dx+(e.y-ay)*dy)*inv,0,1);
           if(t>=first||dist2(e.x,e.y,ax+t*dx,ay+t*dy)>radius*radius||b.hitIds?.has(e))continue;
@@ -2187,7 +2230,7 @@ export class Game {
     // Large siege units can extend beyond the small-unit grid margin.
     for(let i=0;i<this._sepBig.length;i++){
       const e=this._sepBig[i];
-      if(e.hp<=0||e.entering||(b.lane==='right'&&e.y<=DIVIDER_Y_MAX)||b.hitIds?.has(e))continue;
+      if(e.hp<=0||e.entering||!canHit(this,b.lane,e)||b.hitIds?.has(e))continue;
       const t=clamp(((e.x-ax)*dx+(e.y-ay)*dy)*inv,0,1);
       if(t<first&&dist2(e.x,e.y,ax+t*dx,ay+t*dy)<=(e.radius+pad)**2) {
         best=e;first=t;
@@ -2223,7 +2266,7 @@ export class Game {
     const { dmg: raw, critLv } = this._rollCrit(b.dmg * this.stats.bossDmg, b);
     const match = getWeaponMatchup(b.weaponId, boss, critLv);
     const dmg = raw * match.mult * this._rangeBonus(b, boss);
-    const dealt = boss.takeDamage(dmg, this);
+    const dealt = boss.takeDamage(this.run.pressure ? siegeHit(boss, dmg, this.time) : dmg, this);
     this.audio.hit(critLv, dealt ? match.tag : 'shield_res', panAt(boss.x), depthAt(this,boss.y));
     this.spawnSpark(b.x, b.y, 24, match.tag === 'armor_res' ? [1,.92,.62] : b.rgb, 1.18);
     if (b.blast > 0) this._bulletBlast(b, dmg, boss);
@@ -2248,13 +2291,15 @@ export class Game {
     const range = this._rangeBonus(b, hitTarget);
     const close = range > 1;
     const dmg = rawDmg * match.mult * shredMult * range;
+    const initialHp=hitTarget.hp;
     this._damageEnemy(hitTarget,dmg,critLv,false,b.perkArcs);
 
     // Tier 4-5 Weapon Perks: Burn (Dragon Breath/Napalm/Gamma), Singularity Bolts, Weapon Chain Arc, Absolute Zero
     if (b.burn && hitTarget.hp > 0) {
       hitTarget.burn = 2.8;
       hitTarget.burnStacks = Math.min(10, (hitTarget.burnStacks || 0) + 1);
-      hitTarget.burnDmg = Math.min(1e120, (hitTarget.burnDmg || 0) + dmg * 0.22);
+      const ignition=this.run.pressure ? Math.min(dmg, initialHp - hitTarget.hp) : dmg;
+      hitTarget.burnDmg = Math.min(1e120, (hitTarget.burnDmg || 0) + ignition * 0.22);
     }
     if (b.singularity && critLv >= 1 && this.roll() < 0.22 && this.vortexes.length < 5) {
       this.vortexes.push({ x: hitTarget.x, y: hitTarget.y, life: 1.5, r: 135 });
@@ -2287,10 +2332,13 @@ export class Game {
     }
     if (b.kb > 0 && !b.ray && !(hitTarget.def.kbResist > 0.7)) {
       const spd = Math.hypot(b.vx, b.vy) || 1;
-      hitTarget.x += (b.vx / spd) * 8 * b.kb;
-      hitTarget.y += (b.vy / spd) * 8 * b.kb;
-      const kbMaxX = hitTarget.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - hitTarget.radius : W - 22;
-      hitTarget.x = clamp(hitTarget.x, 22, kbMaxX);
+      // Long volleys used to pin the last Brute at the edge of the portal.
+      // Keep the close shove, then fade it out before long-range falloff.
+      const impulse = this.run.pressure ?
+        8*b.kb*clamp((360-Math.abs(this.squad.y-hitTarget.y))/125,0,1)*(1-(hitTarget.def.kbResist||0)) :
+        8*b.kb;
+      hitTarget.y += (b.vy / spd) * impulse;
+      hitTarget.x = clampEnemyX(this,hitTarget,hitTarget.x+(b.vx/spd)*impulse);
     }
     if (b.blast > 0) this._bulletBlast(b, dmg, hitTarget);
 
@@ -2304,7 +2352,7 @@ export class Game {
       this._queryGridRadius(b.x, b.y, 220, (oe) => {
         if (oe.hp <= 0 || oe.entering) return;
         if (b.hitIds && b.hitIds.has(oe)) return;
-        if (b.lane === 'right' && oe.y <= DIVIDER_Y_MAX) return;
+        if (!canHit(this,b.lane,oe)) return;
         const d2 = dist2(b.x, b.y, oe.x, oe.y);
         if (d2 < bestD2) { bestD2 = d2; next = oe; }
       });
@@ -2389,7 +2437,7 @@ export class Game {
         let target = b.lane==='left'?this.boss:null;
         let bestD2 = target ? dist2(b.x, b.y, target.x, target.y) : 340 * 340;
         for (const e of this.enemies) {
-          if(e.entering || (b.lane==='right'&&e.y<=DIVIDER_Y_MAX))continue;
+          if(e.entering || !canHit(this,b.lane,e))continue;
           const d2 = dist2(b.x, b.y, e.x, e.y);
           if (d2 < bestD2) { bestD2 = d2; target = e; }
         }
@@ -2422,14 +2470,10 @@ export class Game {
         this.spawnGlowParticle(tx, ty, 19, 13, [1.0, 0.58, 0.14], 0.11);
       }
 
-      // Cross-lane canyon divider wall check (x in [366..394] while y <= DIVIDER_Y_MAX)
-      const divL = DIVIDER_X - DIVIDER_HALF_W;
-      const divR = DIVIDER_X + DIVIDER_HALF_W;
+      const corridor=laneBounds(this,b.lane);
       if (b.y <= DIVIDER_Y_MAX || prevY <= DIVIDER_Y_MAX) {
-        const crossedL = b.lane === 'left' && b.x >= divL;
-        const crossedR = b.lane === 'right' && b.x <= divR;
-        if (crossedL || crossedR) {
-          const wallX = crossedL ? divL : divR;
+        if ((corridor.min>0 && b.x<=corridor.min) || (corridor.max<W && b.x>=corridor.max)) {
+          const wallX = b.x<=corridor.min ? corridor.min : corridor.max;
           const hitY = Math.min(b.y, DIVIDER_Y_MAX);
           this.spawnSpark(wallX, hitY, 20, [1.0, 0.85, 0.4], 0.9);
           this.bullets.splice(i, 1);
@@ -2439,8 +2483,8 @@ export class Game {
 
       let consumed = false;
 
-      // Shootable Right-Side Upgrade Gates check (only Right-lane bullets can pump gates!)
-      if (b.lane === 'right') {
+      // Only shots launched on the conveyor can charge a gate.
+      if (corridor.gates) {
         for (const gp of this.gates) {
           const t=clamp((gp.y-prevY)/(b.y-prevY||1),0,1);
           const hitX=prevX+t*(b.x-prevX);
@@ -2472,7 +2516,7 @@ export class Game {
       }
       if (consumed) { this.bullets.splice(i, 1); continue; }
 
-      // Spatial Grid Enemy collisions (Right-lane bullets can only hit enemies that breached y > DIVIDER_Y_MAX)
+      // Every lane can hit enemies that have reached the shared apron.
       const hitTarget=this._firstHit(b,prevX,prevY);
       if (hitTarget && !this._impactEnemy(b, hitTarget)) this.bullets.splice(i, 1);
     }
@@ -2720,6 +2764,7 @@ export class Game {
 
   render(input) {
     const r = this.renderer;
+    if(this.run?.split)r.bank=Math.sign(laneBounds(this,laneAt(this,this.squad.x)).centre-W/2);
     r.beginFrame();
 
     if (this.state !== 'menu') {

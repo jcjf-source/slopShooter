@@ -3,7 +3,7 @@ import { kitModel } from './kitModels.js';
 import { WEAPONS } from './data.js';
 import * as THREE from 'three';
 import { clamp, BIOMES } from './utils.js';
-import { trooper, invader, guardian } from './legion.js';
+import { trooper, invader, guardian, specialist } from './legion.js';
 import { Foundry } from './foundry.js';
 import { Atmosphere, RenderBudget } from './atmosphere.js';
 import { armourMaterial, crowdGeometry, finishArmour } from './crowd.js';
@@ -105,7 +105,13 @@ export class WebGLRenderer {
     this.updateCamera(200);
   }
 
+  setSplit(value) {
+    this.split=value;
+    this.world?.setSplit(value);
+  }
+
   getSurfaceHeight(x) {
+    if(this.split)return Math.abs(x-320)<60?.8:0;
     return x > 420 && x < 617 ? .8 : 0;
   }
 
@@ -126,6 +132,10 @@ export class WebGLRenderer {
       enemy_drone: { geo: buildKnightGeometry(), mat: armorMat, max: 900, cast: false },
       enemy_pod: { geo: buildKnightGeometry(), mat: armorMat, max: 700, cast: false },
       enemy_summoner: { geo: buildBossKnightGeometry(), mat: armorMat, max: 200, cast: false },
+      enemy_custodian: { geo: specialist('custodian'), mat: rig, max: 2, cast: true },
+      enemy_harrier: { geo: specialist('harrier'), mat: rig, max: 2, cast: true },
+      enemy_leech: { geo: specialist('leech'), mat: rig, max: 2, cast: true },
+      enemy_bellkeeper: { geo: specialist('bellkeeper'), mat: rig, max: 2, cast: true },
       enemy_colossus: { geo: guardian("siege"), mat: rig, max: 8, cast: true },
       proj_rocket: { geo: buildProjectileRocketGeometry(), mat: armorMat, max: 320, cast: false },
       gate_post: { geo: buildGatePostGeometry(), mat: armorMat, max: 64, cast: false },
@@ -352,7 +362,8 @@ export class WebGLRenderer {
     if (!this.supported) return;
     const aspect = this.cssWidth / this.cssHeight;
     const portrait=clamp((1.22-aspect)/.76,0,1);
-    const camX=(squadX-320)*(.24+portrait*.46)+shakeX*.54;
+    // Frame both banks on a narrow screen. Keep some follow for aiming.
+    const camX=(squadX-320)*(this.split?.2:.24+portrait*.46)+shakeX*.54;
     this.camera.fov=49+portrait*23+(this.reducedMotion?0:this.overdrive*1.9);
     this.camera.aspect = aspect;
     // The extra row of range controls eats into the bottom of short displays.
@@ -363,7 +374,7 @@ export class WebGLRenderer {
     else if(this.camera.view?.enabled)this.camera.clearViewOffset();
     else this.camera.updateProjectionMatrix();
     this.camPos[0]=camX;
-    this.camPos[1]=436+portrait*379+shakeY*.48;
+    this.camPos[1]=436+portrait*(this.split?442:379)+shakeY*.48;
     this.camPos[2]=1280+portrait*20;
     this.camera.position.set(...this.camPos);
     this.camera.lookAt(camX*(.33+.40*portrait),0,222+portrait*6);
@@ -441,7 +452,7 @@ export class WebGLRenderer {
 
     if (
       this.shadowCount < MAX_SHADOWS &&
-      (actor || kind.startsWith('guardian_') || kind==='gate_post' || kind==='enemy_colossus' || kind==='trooper')
+      (actor || kind.startsWith('enemy_') || kind.startsWith('guardian_') || kind==='gate_post' || kind==='trooper')
     ) {
       const sIdx = this.shadowCount++;
       const rad = sx * (actor ? .84 : 1.1);

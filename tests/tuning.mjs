@@ -87,5 +87,5 @@ for(const variant of [0,1,2]){
   tickWeapon(g,1/60);
   assert.ok(variant===1?g.trigger.spin>.85:g.trigger.spin<.2);
 }
-console.log('12 mastery mods, stock contracts, 108 measured range scenarios and per-kit tradeoffs ✓');
+console.log(`12 mastery mods, stock contracts, ${WEAPONS.length * 3 * (TARGETS.length + 1)} measured range scenarios and per-kit tradeoffs ✓`);
 Math.random=original;

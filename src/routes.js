@@ -1,4 +1,5 @@
-import { BIOMES, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, clamp, dist2 } from './utils.js';
+import { steerX } from './lanes.js';
+import { BIOMES, clamp, dist2 } from './utils.js';
 import { GOALS, randomStream } from './operations.js';
 
 // Each high-risk course follows one readable rhythm for the whole sector.
@@ -131,9 +132,7 @@ export function pullWell(g,h,dt) {
   // No lane teleport and no forced gate pickups. Players can always steer out.
   const nextX=clamp(s.x+(h.x-s.x)*pull,34,606);
   s.y=clamp(s.y+(h.y-s.y)*pull,400,790);
-  const margin=DIVIDER_HALF_W+18;
-  s.x=s.y>=DIVIDER_Y_MAX ? nextX : s.x<DIVIDER_X ?
-    Math.min(nextX,DIVIDER_X-margin) : Math.max(nextX,DIVIDER_X+margin);
+  s.x=steerX(g,s.x,nextX,s.y);
 }
 
 // Three-dimensional motion conveys *what* is about to happen. The red HUD

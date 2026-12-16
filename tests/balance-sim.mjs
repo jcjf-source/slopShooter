@@ -17,8 +17,10 @@ globalThis.localStorage = {
 
 import { Game } from '../src/game.js';
 import { WEAPONS, WEAPON_MAP, RARITIES, ENEMY_TYPES, UPGRADES, ASCENSION_NODES, computeWeaponProfile, getStatSynergy } from '../src/data.js';
-import { Boss, GatePair, armorTaken } from '../src/entities.js';
-import { DIVIDER_X, DIVIDER_Y_MAX, clamp, fmtNum, waveScale, weightedPick } from '../src/utils.js';
+import { armorTaken } from '../src/entities.js';
+import { patrol } from './fronts.mjs';
+import { laneAt } from '../src/lanes.js';
+import { DIVIDER_Y_MAX, clamp, fmtNum } from '../src/utils.js';
 
 // ============================================================================
 // Deterministic Mulberry32 PRNG
@@ -275,8 +277,11 @@ function drivePlayer(game, input, policy, lockedWeapon = null) {
     }
   }
 
+  if(game.run.split && tx!==nextGate?.cx) {
+    tx=policy==='casual' ? (Math.sin(game.time*.93)>0?144:496) : patrol(game);
+  }
   // Steer smoothly toward (tx, ty) while routing below DIVIDER_Y_MAX to cross lanes
-  const crossingLanes = (sq.x < DIVIDER_X && tx >= DIVIDER_X) || (sq.x >= DIVIDER_X && tx < DIVIDER_X);
+  const crossingLanes = laneAt(game,sq.x)!==laneAt(game,tx);
   if (crossingLanes && sq.y < DIVIDER_Y_MAX + 30) {
     ty = DIVIDER_Y_MAX + 60;
     tx = sq.x;
@@ -414,6 +419,8 @@ function simulateRun({ policy = 'balanced', seed = 1337, maxWave = 15, maxSecond
   }
 
   const simMs = performance.now() - t0;
+  game.audio.gateClaim=origGateClaim;
+  game.audio.gateTick=origGateTick;
   restoreRandom();
 
   const survived = game.state !== 'over' && game.wave > maxWave;
@@ -604,7 +611,7 @@ function collectWarnings(policyGroups, weaponRows) {
 
 // ============================================================================
 // Ultra-Fast Deep-Wave Macro Simulator (Wave 1 -> 1,000+ in milliseconds!)
-// Uses exact Game, waveScale, ENEMY_TYPES, Boss, GatePair, RARITIES & Build formulas
+// Use the real wave plan and adaptive health. Damage and movement are approximated.
 // ============================================================================
 function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, lockedWeapon = null, immortal = false, existingGame = null, startWave = 1, freezeAtWave = null } = {}) {
   setSeed(seed);
@@ -629,49 +636,22 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
   let totalBosses = 0;
 
   for (let w = startWave; w <= maxWave; w++) {
-    game.wave = w;
-    game.run.levelsThisWave=0;
-    game.diff = waveScale(w);
-    const isBoss = w % 5 === 0;
-    const enemyCount = 1800;
-
-    // Compute exact expected wave HP, enemy damage, and coin yield using real ENEMY_TYPES weights
-    const avail = Object.entries(ENEMY_TYPES).filter(([, def]) => w >= def.minWave);
+    if (w !== startWave) {
+      game.boss = null;
+      game.startWave(w);
+    }
+    const isBoss = !!game.boss;
+    const enemyCount = game.spawnQueue.length;
     let waveHp = 0, waveCoins = 0, avgEnemyDmg = 0;
-    const sampleN = Math.min(enemyCount, 40);
-    for (let i = 0; i < sampleN; i++) {
-      const [, def] = weightedPick(avail, ([k]) => {
-        if (k === 'zombie') return Math.max(24, 72 - w * 0.45);
-        if (k === 'runner') return 18 + Math.min(26, w * 0.4);
-        if (k === 'tank') return 8 + Math.min(20, w * 0.35);
-        if (k === 'shooter') return 12 + Math.min(22, w * 0.35);
-        if (k === 'splitter') return 9 + Math.min(18, w * 0.25);
-        if (k === 'brute') return 4 + Math.min(14, w * 0.2);
-        if (k === 'sniper') return 6 + Math.min(16, w * 0.22);
-        return 4;
-      });
-      waveHp += def.hp * game.diff.hp;
+    for (const kind of game.spawnQueue) {
+      const def = ENEMY_TYPES[kind];
+      waveHp += def.colossus ? game.diff.colossusHp : def.hp * game.diff.hp;
       waveCoins += def.coins * game.diff.coin;
       avgEnemyDmg += def.dmg * game.diff.dmg;
     }
-    const scaleFactor = enemyCount / sampleN;
-    waveHp *= scaleFactor;
-    waveCoins *= scaleFactor;
-    avgEnemyDmg /= sampleN;
-
-    let bossHp = 0;
-    if (isBoss) {
-      const boss = new Boss(w, Math.floor(w / 5), game);
-      bossHp = boss.maxHp;
-    }
-
-    // Right-side gates arrive DURING the wave (3 regular, 4 boss) alongside mid-wave kills, coins, recruits & drafts!
-    const minRar = game.pendingBossReward ? Math.min(4, 2 + Math.floor(w / 25)) : 0;
-    game.pendingBossReward = false;
-    const numGates = isBoss ? 4 : 3;
-    const weaponIdx = (w - 1) % numGates;
-    const usedIds = [];
-    const totalHp = waveHp + bossHp;
+    avgEnemyDmg /= enemyCount;
+    const numGates = game.gates.length;
+    const totalHp = waveHp + (game.boss?.maxHp || 0);
     let remHp = totalHp;
     let elapsedTtk = 0;
     let realDps = Math.max(1, game.estimateDps() * 4);
@@ -701,6 +681,7 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
         const incomingDmg = excessSec * avgEnemyDmg * (isBoss ? 2.4 : 1.6);
         const armorMult = armorTaken(game.stats.armor);
         const lostSoldiers = Math.ceil((incomingDmg * armorMult) / 30);
+        game.run.lossesThisWave += Math.min(lostSoldiers,game.squad.count);
         game.squad.lose(lostSoldiers);
         if (immortal && game.squad.count <= 0) game.squad.add(1);
         if (game.squad.count <= 0) {
@@ -722,28 +703,20 @@ function simulateDeepMacro({ policy = 'balanced', seed = 1337, maxWave = 1000, l
       if (!isFrozen) {
         const sliceCoins = (waveCoins / numGates) * game.stats.coinMult;
         game.coins += sliceCoins;
-        game.xp += sliceCoins * 0.42 * game.stats.xpMult;
+        // Economy boosts to coins no longer double as experience boosts.
+        // Sample enough kills per slice to respect the per-drop XP cap.
+        for(let n=0;n<20;n++){
+          game.addXp(waveCoins*0.34/(numGates*20));
+          if(game.state==='draft')game.pickDraft(chooseBestDraft(game.draftChoices,policy,game.weaponId));
+        }
         let recruitsSlice = 0;
         while (policy !== 'afk' && game.coins >= game.getRecruitCost() && recruitsSlice < 4) {
           game.recruit();
           recruitsSlice++;
         }
-        while (game.xp >= game.xpNext) {
-          game.xp -= game.xpNext;
-          game.level++;
-          game.xpNext = Math.floor(55 * Math.pow(game.level, 1.55));
-          game.squad.add(1);
-          game.pendingDrafts++;
-          game.openDraft();
-          if (game.state === 'draft' && game.draftChoices.length > 0) {
-            game.pickDraft(chooseBestDraft(game.draftChoices, policy, game.weaponId));
-          }
-        }
       }
 
-      // Claim & pump arriving Right-Lane Gate (skipped once frozen at freezeAtWave!)
-      const gp = new GatePair(w, game, minRar, -200, usedIds, gi === weaponIdx);
-      usedIds.push(gp.slot.def.id);
+      const gp=game.gates[gi];
       if (isFrozen || policy === 'afk' || policy === 'no_gates') continue;
       if (policy === 'random' && Math.random() < 0.5) continue;
       if (policy !== 'all_gates' && policy !== 'random' && !isGateBeneficial(gp, game, lockedWeapon)) continue;
@@ -909,28 +882,23 @@ function simulateMetaProgression({ spendPolicy = 'random_spend', runs = 6, maxWa
   let ascensions = 0;
 
   for (let r = 1; r <= runs; r++) {
+    const wallet=game.save.medals;
     const res = simulateRun({
       policy: 'casual', // realistic human playstyle (not hyper-optimal frame-perfect AI)
       seed: seed + r * 131,
       maxWave,
-      maxSeconds: 360,
+      maxSeconds: Math.max(360,maxWave*50),
       fast: true,
       existingGame: ctx,
       startWave: 1,
     });
     runWaves.push(res.waveReached);
 
-    // Award real end-of-run Medals via game.medalsEarned() & update persistent save
-    const earned = game.medalsEarned();
-    game.save.medals += earned;
-    totalMedalsEarned += earned;
-    game.save.runs = (game.save.runs || 0) + 1;
-    game.save.kills = (game.save.kills || 0) + res.kills;
-    if (res.waveReached > game.save.bestWave) game.save.bestWave = res.waveReached;
-    for (let s = 11; s <= res.waveReached; s += 10) {
-      if (!game.save.unlockedSectors.includes(s)) game.save.unlockedSectors.push(s);
-    }
-    game.save.unlockedSectors.sort((a, b) => a - b);
+    // finishRun banks the final kills and pays exactly once, including when
+    // a test hits its wave limit. Count all earnings since the previous shop.
+    if(!game.run.paid)game.finishRun(game.state==='victory');
+    totalMedalsEarned+=game.save.medals-wallet;
+    setSeed(seed+r*257);
 
     if (spendPolicy !== 'no_armory' && game.canAscend && game.canAscend()) {
       game.ascend();
@@ -939,8 +907,9 @@ function simulateMetaProgression({ spendPolicy = 'random_spend', runs = 6, maxWa
     totalBought += spendArmoryMedals(game, spendPolicy);
   }
 
+  restoreRandom();
   return {
-    spendPolicy,
+    spendPolicy, runWaves,
     r1: runWaves[0] || 0,
     r3: runWaves[Math.min(2, runWaves.length - 1)] || 0,
     r5: runWaves[Math.min(4, runWaves.length - 1)] || 0,
@@ -982,17 +951,7 @@ function printMetaReport(rows, runs) {
       pad(r.ascensions, 5, true)
     );
   }
-  const randRow = rows.find((r) => r.spendPolicy === 'random_spend');
-  const optRow = rows.find((r) => r.spendPolicy === 'optimal_build');
-  if (randRow && optRow && optRow.bestWave > 0) {
-    const ratio = randRow.bestWave / optRow.bestWave;
-    console.log('\n=== META CHALLENGE DIAGNOSTICS ===');
-    if (ratio >= 0.85) {
-      console.log(`  ⚠ "Spend medals on whatever" (random_spend W${randRow.bestWave}) reaches ${Math.round(ratio * 100)}% of optimal_build (W${optRow.bestWave}) — Armory choices lack meaningful tradeoffs/difficulty walls!`);
-    } else {
-      console.log(`  ✓ Strategic Armory spending (W${optRow.bestWave}) clearly outperforms blind spending (W${randRow.bestWave}, ${Math.round(ratio * 100)}%).`);
-    }
-  }
+  console.log('Wave cap and timeouts can tie different strategies. Use --json for the complete run history.');
 }
 
 // ============================================================================

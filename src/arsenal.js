@@ -1,5 +1,6 @@
 import { activeMod, beamPower } from './mods.js';
-import { DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, W, VIEW_H, SPAWN_FAR, clamp } from './utils.js';
+import { laneAt, laneBounds, gateLane, canHit } from './lanes.js';
+import { DIVIDER_Y_MAX, W, VIEW_H, SPAWN_FAR, clamp } from './utils.js';
 import { TIERS } from './data.js';
 
 export const panAt = x => clamp((x / W - .5) * 1.72, -.88, .88);
@@ -9,7 +10,7 @@ export function resetWeapon(g) {
   g.audio.stopWeapon?.();
   g.squad.fireCd = 0;
   g.trigger = {
-    id: g.weaponId, right: g.squad.x >= DIVIDER_X, pending: [], angle: null,
+    id: g.weaponId, lane: laneAt(g,g.squad.x), pending: [], angle: null,
     roll: 0, spin: activeMod(g)?.id==='gyro'?.36:0, focus: 0, charging: false, chargeTime: 0, cycle: 1, gap: 0,
     firing: false, part: 0, pulse: 0, power: 1, lastDash: false, proc: 1,
     kickTime:1,kick:0,kickX:0,
@@ -63,21 +64,21 @@ export function tickWeapon(g, dt) {
   const s = g.squad, id = g.weaponId;
   const t = g.trigger?.id === id ? g.trigger : resetWeapon(g);
   const mod=activeMod(g);
-  const right = s.x >= DIVIDER_X;
+  const lane=laneAt(g,s.x), belt=gateLane(g,lane);
   // Manual aim may shoot down an empty lane, including at the separator.
-  const target = g.autoAim===false || g.manualStick ? (g.enemies.length || g.gates.length || g.boss || g.barrels.length) : right ? (g.gates.some(a=>!a.slot.claimed && a.y<s.y+40) ||
+  const target = g.autoAim===false || g.manualStick ? (g.enemies.length || g.gates.length || g.boss || g.barrels.length) : belt ? (g.gates.some(a=>!a.slot.claimed && a.y<s.y+40) ||
     g.boss?.y>DIVIDER_Y_MAX || g.enemies.some(e=>e.y>DIVIDER_Y_MAX)) :
-    (g.enemies.length || g.boss || g.barrels.length);
+    ((g.run?.split ? g.enemies.some(e=>canHit(g,lane,e)) : g.enemies.length) || g.boss || g.barrels.length);
   const firing = !(g.drawTime>0) && !!target;
   const angle = Math.atan2(g.aim.y - s.y, g.aim.x - s.x);
   const turn = t.angle == null ? 0 : Math.max(0,Math.abs(Math.atan2(Math.sin(angle - t.angle), Math.cos(angle - t.angle))) - dt * .18);
   const dash = s.dashTimer > 0;
-  if (t.right !== right || (dash && !t.lastDash)) {
+  if (t.lane !== lane || (dash && !t.lastDash)) {
     t.spin *= mod?.id==='gyro'?.91:.18;
     t.focus = 0;
   }
   t.angle = angle;
-  t.right = right;
+  t.lane = lane;
   t.firing = firing;
   t.lastDash = dash;
   t.pulse = Math.max(0, t.pulse - dt);
@@ -191,7 +192,7 @@ export function emitter(g, f, i, moving) {
 // Clip a ray to its corridor *before* collecting contacts. Path distance
 // orders the actual targets, including pylons, gates and breached enemies.
 export function rayContacts(g, b, guide = false) {
-  const left = b.lane === 'left', x = b.x, y = b.y;
+  const bounds=laneBounds(g,b.lane), x=b.x, y=b.y;
   const speed = Math.hypot(b.vx, b.vy) || 1;
   const dx = b.vx / speed, dy = b.vy / speed;
   let length = 2010;
@@ -199,8 +200,8 @@ export function rayContacts(g, b, guide = false) {
   if (dy > 0) length = Math.min(length, (VIEW_H + 40 - y) / dy);
   if (dx < 0) length = Math.min(length, (8 - x) / dx);
   if (dx > 0) length = Math.min(length, (W - 8 - x) / dx);
-  if ((left && dx > 0) || (!left && dx < 0)) {
-    const wall = DIVIDER_X + (left ? -DIVIDER_HALF_W : DIVIDER_HALF_W);
+  if ((dx>0 && bounds.max<W) || (dx<0 && bounds.min>0)) {
+    const wall = dx>0 ? bounds.max : bounds.min;
     const cross = Math.max(0, (wall - x) / dx);
     const approach = y <= DIVIDER_Y_MAX ? 0 : dy < 0 ? (DIVIDER_Y_MAX - y) / dy : Infinity;
     if (y + cross * dy <= DIVIDER_Y_MAX || dy < 0) length = Math.min(length, Math.max(cross, approach));
@@ -213,7 +214,7 @@ export function rayContacts(g, b, guide = false) {
     if (d < -radius || d > length + radius || Math.abs(side) > radius) return;
     hits.push({ d: clamp(d, 0, length), target, kind });
   }
-  if (!left) {
+  if (bounds.gates) {
     for (const gp of g.gates) {
       if (gp.slot.claimed) continue;
       const d = (gp.y - y) / (dy || 1);
@@ -221,13 +222,13 @@ export function rayContacts(g, b, guide = false) {
         hits.push({ d: Math.max(0, d), target: gp, kind: 'gate' });
     }
   }
-  if (g.boss && (left || g.boss.y > DIVIDER_Y_MAX)) {
+  if (g.boss && (!bounds.gates || g.boss.y > DIVIDER_Y_MAX)) {
     for (const py of g.boss.pylons) if (py.hp > 0) add(py, 26, 'pylon');
     add(g.boss, g.boss.radius + 10, 'boss');
   }
   const pad = (b.weaponId === 'sniper' ? 7 : 10) + b.width * 2;
   for (const e of g.enemies) {
-    if (e.entering || e.hp <= 0 || (!left && e.y <= DIVIDER_Y_MAX)) continue;
+    if (e.entering || e.hp <= 0 || !canHit(g,b.lane,e)) continue;
     add(e, e.radius + pad, 'enemy');
   }
   hits.sort((a, b) => a.d - b.d);
@@ -242,11 +243,12 @@ export function drawCharge(g, r) {
   const s = g.squad;
   const scale = 1 - clamp(s.fireCd / t.chargeTime, 0, 1);
   const origin = emitter(g, s.figures[0], 0, Math.hypot(s.vx, s.vy) > 15);
-  const left = s.x < DIVIDER_X;
-  const x = clamp(origin.tipX, left ? 22 : DIVIDER_X + 18, left ? DIVIDER_X - 18 : W - 22);
-  const y = origin.tipY;
-  const vx = (g.aim.y <= DIVIDER_Y_MAX ? clamp(g.aim.x, left ? 30 : DIVIDER_X + 26, left ? DIVIDER_X - 26 : W - 30) : g.aim.x) - x;
-  const guide = rayContacts(g, { x, y, vx, vy: g.aim.y-y, lane: left ? 'left' : 'right' }, true);
+  const lane=laneAt(g,s.x);
+  const {muzzleMin,muzzleMax}=laneBounds(g,lane);
+  const x=clamp(origin.tipX,muzzleMin,muzzleMax);
+  const y=origin.tipY;
+  const vx=(g.aim.y<=DIVIDER_Y_MAX ? clamp(g.aim.x,muzzleMin+8,muzzleMax-8) : g.aim.x)-x;
+  const guide=rayContacts(g,{ x,y,vx,vy:g.aim.y-y,lane },true);
   r.energy.add(6,x,y,origin.h,x+guide.dx*guide.length,y+guide.dy*guide.length,24,5,.38+scale*.55,scale);
   for(let i = 0; i < 6; i++) {
     const a = i*Math.PI/3 + scale*2.1;

@@ -1,4 +1,6 @@
-import { fmtNum, W, clamp, DIVIDER_X } from './utils.js';
+import { drawSortie } from './specialists.js';
+import { TWIN, STANDARD, onBelt } from './lanes.js';
+import { fmtNum, W, clamp } from './utils.js';
 import { RARITIES, POWERUPS, getStatSynergy } from './data.js';
 
 // Crisp 2D Canvas overlay synchronized with WebGL2 projection:
@@ -37,6 +39,7 @@ export class UIOverlay {
     this.gateTop = this.h-(this.small && this.h>535?115:7);
     for (const gp of game.gates) this._drawGatePair(ctx, gp, game);
     this._drawWorldBars(ctx, game);
+    if(game.run.sortie)drawSortie(this,ctx,game);
     if(game.run.flank)this._drawFlank(ctx,game.run.flank);
     this._drawRelay(ctx,game);
     this._drawFloatTexts(ctx, game);
@@ -128,7 +131,7 @@ export class UIOverlay {
     ctx.save();
     for (const hz of game.hazards) {
       const p=clamp(1-hz.t/hz.dur,0,1);
-      const color=hz.acid?'#df7bff':'#ff4454';
+      const color=hz.tint || (hz.acid?'#df7bff':'#ff4454');
       ctx.fillStyle=color;
       ctx.strokeStyle=color;
       ctx.globalAlpha=.15+.23*p;
@@ -303,13 +306,13 @@ export class UIOverlay {
     this._reserve(x,y,w,h,true);
     const rar=RARITIES[g.rar], col=rar.color;
     const boost=g.weapon||game.range?null:getStatSynergy(game.weaponId,g.def.id);
-    const charging=game.squad.x>=DIVIDER_X && gp.y<game.squad.y;
+    const charging=onBelt(game,game.squad.x) && gp.y<game.squad.y;
     const active=g.flash>0 || (charging&&near);
     const legend=(g.weapon?'SWAP':'SHOOT TO UPGRADE');
     let sub=g.weapon===game.weaponId?'POWER UP':g.weapon?g.sub:legend;
     if(boost==='best')sub='SYNERGY';
     if(boost==='nerf')sub='WEAK MATCH';
-    if(game.range)sub=charging?'CHARGING':'CROSS RIGHT TO TEST';
+    if(game.range)sub=charging?'CHARGING':game.run.split?'CENTRE TO TEST':'CROSS RIGHT TO TEST';
     ctx.save();
     ctx.globalAlpha=clamp((gp.y+600)/155,.12,1);
     ctx.textAlign='center';ctx.textBaseline='middle';
@@ -360,6 +363,7 @@ export class UIOverlay {
     let budget=this.small?6:14;
     for (const e of game.enemies) {
       const isCol = !!(e.def && e.def.colossus);
+      if(e.def.specialist)continue;
       if (!isCol && !e.elite && e.kind !== 'tank' && e.kind !== 'summoner') continue;
       if (!isCol && (budget<=0 || (e.hp>=e.maxHp && !e.chargeTelegraph)))continue;
       if (e.y < (isCol ? -980 : -50)) continue;
@@ -383,12 +387,12 @@ export class UIOverlay {
         ctx.strokeStyle = shielded ? '#d066ff' : '#ffe37a';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(p.x - w * 0.5 - 1, p.y - 1, w + 2, h + 2);
-        ctx.fillStyle = shielded ? '#e5b8ff' : '#ffe37a';
+        ctx.fillStyle = shielded ? '#e5b8ff' : e.exposed ? '#84ffec' : '#ffe37a';
         ctx.font = '900 12px Barlow';
         ctx.textAlign = 'center';
         ctx.strokeStyle='#170a0b';
         ctx.lineWidth=3;
-        const name=shielded?'RIFT SHIELD':e.breakStage===4?'MELTDOWN  2×':
+        const name=shielded?'RIFT SHIELD':e.exposed?'CORE EXPOSED':e.breakStage===4?'MELTDOWN  2×':
           e.breakStage?'CORE  '+(1+.25*e.breakStage)+'× DMG':'COLOSSUS';
         ctx.strokeText(name,p.x,p.y-5);
         ctx.fillText(name,p.x,p.y-5);
@@ -534,11 +538,11 @@ export class UIOverlay {
     const mapX = (x) => rx + clamp(x / W, 0, 1) * rw;
     const mapY = (y) => ry + clamp((y + 1060) / 1960, 0, 1) * rh;
 
-    // Rift Portal marker at top of Left Combat Deck
     ctx.fillStyle = '#ff3878';
-    ctx.fillRect(mapX(24), mapY(-1050) - 1, mapX(362) - mapX(24), 3);
+    const banks=game.run.split?[TWIN.left,TWIN.right]:[STANDARD.left];
+    for(const bank of banks)ctx.fillRect(mapX(bank.min+8),mapY(-1050)-1,(bank.max-bank.min-16)*rw/W,3);
 
-    // Upcoming Right-Lane Gates plotted as rarity-colored bars
+    // Upcoming gates on the active conveyor.
     for (const gp of game.gates) {
       if (gp.slot.claimed || gp.y < -1060 || gp.y > 900) continue;
       const rar = RARITIES[clamp(gp.slot.rar, 0, RARITIES.length - 1)];

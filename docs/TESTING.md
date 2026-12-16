@@ -8,10 +8,10 @@ The runtime is plain ES modules. The repository contains the prepared files, so 
 | --- | --- |
 | `npm run vendor` | Rebuild the local Three.js module, loader, fonts and licence files after changing the Three.js imports or versions |
 | `npm run sound` | Regenerate three mono PCM banks and the hashed cue table from the synthesis patches in `scripts/sound/` |
-| `npm run portraits` | Render transparent kit previews from the models used by the squad |
+| `npm run portraits` | Render kit and enemy portraits from the game models. Use `node scripts/portraits.mjs --enemies` for the Codex alone |
 | `npm run test:all` | Run logic, range, rendering budget, progression, audio and interaction checks |
 | `npm run stress` | Measure the CPU time of a fixed 1,800-target encounter in Node |
-| `node tests/tuning.mjs --report` | Compare measured damage for the six weapons with stock and modified behaviour across 108 range scenarios |
+| `node tests/tuning.mjs --report` | Compare measured damage for the six weapons with stock and modified behaviour across 126 range scenarios |
 | `node tests/audio.mjs --write` | Render stereo WAV comparisons to `.qa/` using the real Web Audio graph in Chromium |
 | `node tests/browser.mjs 390` | Focus the browser suite on the 390-pixel portrait layout |
 | `node tests/browser.mjs live` | Exercise the normal animation clock, pause and resume |
@@ -46,11 +46,21 @@ node tests/playthrough.mjs horde 1 rifle,shotgun,laser,machinegun,sniper,rocket 
 
 The Horde test unlocks the starting kits and allows weapon gates. For a separate comparison that fixes the weapon throughout, use `node tests/balance-sim.mjs --mode=weapons --runs=5 --max-wave=15 --fast`. Use `node tests/idle.mjs 16 60` to sample unattended play. `npm run sim:overflow` accelerates progression through wave 1,000 with an abstract model and an immortal squad. It checks numerical limits separately from the real combat loop.
 
+### Endless Horde checks
+
+- `node tests/lanes.mjs` checks split-wave scheduling, movement around the divider, in-flight shots, gate ownership, front rewards and all six kits. It also reproduces the last wave stalling against a knocked-back Brute.
+- `node tests/specialists.mjs` checks the Custodian rally, Harrier jump, Leech tether and Bellkeeper pulse at multiple frame rates.
+- `node tests/pressure.mjs` checks delayed adaptation, recovery after losses, temporary boosts, supply limits, siege hull damage and warp support.
+- `node tests/balance-sim.mjs --mode=meta --runs=5 --max-wave=24 --json` compares five spending strategies using the same series of seeds. This includes the actual career payouts and purchases. A result at the test cap indicates that the pilot reached the cap.
+- Set `MID_ACCOUNT=1` or `MAX_ACCOUNT=1` for upgraded playthroughs. Leave both unset to run without permanent upgrades.
+
 ## Sound checks
 
 The banks contain original 44.1 kHz patches. Their content hashes are part of the URLs. Attack variations, mechanical follow-through, rotary and beam loops, hit textures, sector ambience and the adaptive score share a limited number of voices per bus. Combat, loot, music and visual randomness use separate streams.
 
 `node tests/audio.mjs solo live tour overdrive --write` produces a stock comparison, a combat excerpt, a tour of the seven scores and a 36-second all-mod stress mix. The six-weapon order is Pulse Rifle, Gatling Storm, Scatter Cannon, Hyper Railgun, Cluster Pods and Prism Beam. The stock, phone and mod renders use three seconds per weapon. Overdrive uses two seconds per setup across three passes. Additional tests check silent intervals, cue cancellation during swaps, repeated impact requests, maximum voice counts and peak levels. The offline renders leave system playback and volume untouched.
+
+For the soundtrack sampler run `node tests/audio.mjs sampler --write`. To hear complete game arrangements, run `node tests/audio.mjs track0 boss0 track4 --bars=128 --write`. Indices run from 0 to 6. The live controls and the offline renders use the same Web Audio graph. `node tests/score.mjs` also checks full arrangements under ordinary, Colossus, draft, boss and Overdrive conditions.
 
 ## Before sharing
 

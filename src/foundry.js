@@ -1,5 +1,6 @@
 import { SECTORS } from './routes.js';
 import * as THREE from 'three';
+import { TWIN, STANDARD } from './lanes.js';
 import { DIVIDER_Y_MAX, clamp } from './utils.js';
 import { deckMaterial, noiseTexture, studioProbe } from './surfaces.js';
 
@@ -24,6 +25,7 @@ function makeUniforms() {
     uArc: {value: new THREE.Color(WORLDS[0][1])},
     uRift: {value: new THREE.Color(WORLDS[0][2])},
     uMist: {value: new THREE.Color(WORLDS[0][4])},
+    uSplit: {value:0}, uBank: {value:0},
     uTime: {value: 0}, uFlare: {value: 0}, uDrive: {value: 0},
     uBurst: {value: new THREE.Vector4(0,0,145,0)}, uHit: {value: new THREE.Color(1,1,1)},
     uPan: {value: new THREE.Vector2(0,1)}, uWeather: {value: 0},
@@ -68,7 +70,7 @@ function background(scene, uniforms) {
   scene.add(m);
 }
 
-function portal(scene, u) {
+function portal(u) {
   // Polar flow around a dark core. The disk and the emissive segments are
   // separate from the frame so that approaching enemies occlude the light.
   const m = new THREE.Mesh(new THREE.PlaneGeometry(536,536),new THREE.ShaderMaterial({
@@ -108,9 +110,8 @@ function portal(scene, u) {
         #include <colorspace_fragment>
       }`,
   }));
-  m.position.set(-140,158,-1070);
   m.renderOrder = -1;
-  scene.add(m);
+  return m;
 }
 
 // Hundreds of architectural parts become a few static draw calls, grouped by surface.
@@ -131,12 +132,10 @@ class Batch {
   }
 }
 
-function structure(scene) {
+function structure(scene, split, props) {
   const metal = new Batch(), ribs = new Batch(), lights = new Batch(), hot = new Batch();
   const dark='#222b38', steel='#667581', edge='#98a1a0', enamel='#d87530', base='#18232e';
-  const char = new THREE.MeshStandardMaterial({roughness:.49, metalness:.69});
-  const lamps = new THREE.MeshBasicMaterial();
-  const reactor = new THREE.MeshBasicMaterial();
+  const {char, lamps, reactor}=props;
   const span=2440, mid=0;
   // Underdeck, chamfered parapets, inset signal tracks, tension braces.
   metal.add(0,-36,mid,648,64,span,base);
@@ -168,65 +167,83 @@ function structure(scene) {
       }
     }
   }
-  const split = DIVIDER_Y_MAX;
+  const end=DIVIDER_Y_MAX;
   const far=-1210;
-  for (const x of [46,74]) {
-    metal.add(x,3,(split+far)*.5,7,6,split-far,steel);
-    hot.add(x,7,(split+far)*.5,2,2,split-far,'#ffcf86');
-    for (let z=split-6;z>far;z-=86) metal.add(x,7,z,9,7,12,base);
+  const core=split?0:199;
+  const spacing=split?63:98.5;
+  const tracks=split ? [TWIN.left.max,TWIN.centre.min,TWIN.centre.max,TWIN.right.min] :
+    [STANDARD.left.max,STANDARD.right.min];
+  for (const edge of tracks) {
+    const x=edge-320;
+    metal.add(x,3,(end+far)*.5,7,6,end-far,steel);
+    hot.add(x,7,(end+far)*.5,2,2,end-far,'#ffcf86');
+    for(let z=end-6;z>far;z-=86)metal.add(x,7,z,9,7,12,base);
+    if(split) {
+      // Recessed titanium guides continue through the crossover.
+      for(let z=end+24;z<925;z+=67) {
+        metal.add(x,1,z,6,2,41,base);
+        lights.add(x,2,z,3,1,20,'#879298');
+      }
+    }
   }
-  for (const x of [101,298]) {
+  for (const s of [-1,1]) {
+    const x=core+s*spacing;
     metal.add(x,1,0,8,3,span,dark);
     for(let z=920;z>=-1120;z-=72) {
       metal.add(x,3,z,8,2,56,steel);
       lights.add(x,3.5,z,4,2,38,'#d1ffff');
     }
-  }
-  // Generator stacks at the end of the gate lane.
-  for (const s of [-1,1]) {
-    const x=198+s*101;
-    metal.add(x,46,-1080,39,102,54,dark);
-    metal.add(x,88,-1080,46,17,60,steel);
+    // Generator stacks at the head of the conveyor.
+    metal.add(x,46,-1080,36,102,54,dark);
+    metal.add(x,88,-1080,40,17,60,steel);
     lights.add(x,54,-1051,6,56,4,'#ddffff');
     for (let i=0;i<3;i++) metal.add(x,102+i*12,-1080,34-i*4,10,42,base);
   }
-  metal.add(199,29,-1095,202,57,32,base);
-  for(let j=0;j<3;j++) lights.add(199,17+j*11,-1076,149,4,4,'#96c3cc');
-  // Warped alloy rings, locking lugs and field coils. Compose on the XY plane.
-  for (let i=0;i<48;i++) {
-    const a=i*Math.PI/24;
-    const arc = (batch,r,w,h,d,z,col) => batch.add(-140+r*Math.sin(a),158+r*Math.cos(a),z,w,h,d,col,-a);
-    arc(metal,191,25.6,33,39,-1068,dark);
-    arc(metal,191,22,20,8,-1044,steel);
-    arc(hot,173,19,5,7,-1043,'#ffd397');
-    if(i%4===0){
-      arc(metal,201,31,56,60,-1060,base);
-      arc(metal,214,22,25,64,-1056,enamel);
-      arc(hot,193,5,22,8,-1027,'#ffffff');
+  metal.add(core,29,-1095,spacing*2,57,32,base);
+  for(let j=0;j<3;j++) lights.add(core,17+j*11,-1076,spacing*1.5,4,4,'#96c3cc');
+  // The same ring assembly fits both the full-size and paired portals.
+  for(const origin of split?[-211,211]:[-140]) {
+    const scale=split?.65:1;
+    const y=158*scale;
+    const disk=props.rift.clone();
+    disk.position.set(origin,y,-1070);
+    disk.scale.setScalar(scale);
+    if(origin>0)disk.rotation.z=Math.PI;
+    scene.add(disk);
+    for (let i=0;i<48;i++) {
+      const a=i*Math.PI/24;
+      const arc=(batch,r,w,h,d,z,col)=>batch.add(origin+r*scale*Math.sin(a),y+r*scale*Math.cos(a),z,w*scale,h*scale,d,col,-a);
+      arc(metal,191,25.6,33,39,-1068,dark);
+      arc(metal,191,22,20,8,-1044,steel);
+      arc(hot,173,19,5,7,-1043,'#ffd397');
+      if(i%4===0){
+        arc(metal,201,31,56,60,-1060,base);
+        arc(metal,214,22,25,64,-1056,enamel);
+        arc(hot,193,5,22,8,-1027,'#ffffff');
+      }
     }
-  }
-  for (const s of [-1,1]) {
-    const x=-140+s*192;
-    metal.add(x,72,-1049,58,150,68,dark);
-    metal.add(x,32,-1046,75,60,88,steel);
-    for(let k=0;k<7;k++) {
-      metal.add(x,60+k*12,-1012,38,10,12,base);
-      hot.add(x,63+k*12,-1004,21,2,4,'#faa155');
+    for (const s of [-1,1]) {
+      const x=origin+s*192*scale;
+      const mount=(batch,offset,h,z,w,height,d,c,roll=0)=>batch.add(x+offset*s*scale,h*scale,z,w*scale,height*scale,d,c,roll);
+      mount(metal,0,72,-1049,58,150,68,dark);
+      mount(metal,0,32,-1046,75,60,88,steel);
+      for(let k=0;k<7;k++) {
+        mount(metal,0,60+k*12,-1012,38,10,12,base);
+        mount(hot,0,63+k*12,-1004,21,2,4,'#faa155');
+      }
+      mount(metal,23,190,-1070,34,301,46,base,-s*.11);
+      mount(metal,36,325,-1060,25,46,36,steel,-s*.11);
+      mount(hot,40,352,-1060,12,9,12,'#ffffff');
     }
-    metal.add(x+s*23,190,-1070,34,301,46,base,-s*.11);
-    metal.add(x+s*36,325,-1060,25,46,36,steel,-s*.11);
-    hot.add(x+s*40,352,-1060,12,9,12,'#ffffff');
   }
   metal.put(scene,char);
   ribs.put(scene,char,new THREE.CylinderGeometry(.5,.5,1,8));
   lights.put(scene,lamps);
   hot.put(scene,reactor);
-  return { lamps, reactor };
+
 }
 
-function deck(scene, u, anisotropy) {
-  const floor = deckMaterial(false, anisotropy, u);
-  const belt = deckMaterial(true, anisotropy, u);
+function deck(scene, split, floor, belt) {
   function slab(x, z, width, length, y, mat, pitch) {
     const g = new THREE.PlaneGeometry(width,length,18,1);
     g.rotateX(-Math.PI/2);
@@ -244,11 +261,20 @@ function deck(scene, u, anisotropy) {
     mesh.receiveShadow=true;
     scene.add(mesh);
   }
+  if(split) {
+    for(const b of [TWIN.left,TWIN.right]) {
+      slab(b.centre-320,0,b.max-b.min,2440,0,floor,375);
+      const x=b===TWIN.left?b.max+14:b.min-14;
+      slab(x-320,(1200+DIVIDER_Y_MAX)/2,28,1200-DIVIDER_Y_MAX,0,floor,375);
+    }
+    slab(0,0,TWIN.centre.max-TWIN.centre.min,2440,0,floor,375);
+    slab(0,0,119,2440,.65,belt,216);
+    return;
+  }
   slab(-139.5,0,371,2440,0,floor,375);
   slab(199.5,0,251,2440,0,floor,375);
   slab(60,(1200+DIVIDER_Y_MAX)/2,28,1200-DIVIDER_Y_MAX,0,floor,375);
   slab(199.5,0,188,2440,.65,belt,216);
-  return belt;
 }
 
 // Windblown embers, rain and ion snow use a single GPU particle system.
@@ -305,9 +331,24 @@ export class Foundry {
     scene.environment=this.probe;
     scene.environmentIntensity=.55;
     background(scene,u);
-    this.belt = deck(scene,u,renderer.capabilities.getMaxAnisotropy());
-    this.props=structure(scene);
-    portal(scene,u);
+    const anisotropy=renderer.capabilities.getMaxAnisotropy();
+    const floor=deckMaterial(false,anisotropy,u);
+    this.belt=deckMaterial(true,anisotropy,u);
+    this.props={
+      char:new THREE.MeshStandardMaterial({roughness:.49,metalness:.69}),
+      lamps:new THREE.MeshBasicMaterial(), reactor:new THREE.MeshBasicMaterial(),
+      rift:portal(u),
+    };
+    // Share the PBR maps, material programs and portal disk. Only the current
+    // layout enters the renderer, including the depth and shadow passes.
+    this.layouts=[false,true].map(split=>{
+      const root=new THREE.Group();
+      deck(root,split,floor,this.belt);
+      structure(root,split,this.props);
+      root.visible=!split;
+      scene.add(root);
+      return root;
+    });
     this.snow=weather(scene,u);
     this.hemisphere=new THREE.HemisphereLight('#cce6fe','#847663',.86);
     const sun=this.sun=new THREE.DirectionalLight('#ffdbab',2.1);
@@ -326,6 +367,12 @@ export class Foundry {
     this.skyLoader=new THREE.TextureLoader();
     this.select(0);
     this.pulse=0;
+  }
+
+  setSplit(split) {
+    this.layouts[0].visible=!split;
+    this.layouts[1].visible=split;
+    this.uniforms.uSplit.value=Number(split);
   }
 
   select(index) {
@@ -360,6 +407,7 @@ export class Foundry {
     this.pulse=Math.max(0,this.pulse-dt*8);
     u.uBurst.value.w=this.pulse;
     u.uTime.value=r.time;
+    u.uBank.value=r.bank||0;
     u.uPan.value.set(r.camera.position.x*.00012,r.camera.aspect);
     u.uFlare.value=r.portalSurge+heat*.45;
     u.uDrive.value=od;

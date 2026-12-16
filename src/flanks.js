@@ -22,14 +22,15 @@ export function planFlank(run,n) {
   if(!sector ? slot!==6 && slot!==9 : slot!==early && slot!==late && !(slot===third && run.route?.dangerous))return null;
   const roll=randomStream(run.seed+'/flank/'+n);
   const group=groups[n===6?0:Math.floor(roll()*groups.length)];
-  return {group,x:roll()<.5?98:274,y:0,at:4.6+roll()*2.5,
+  const east=roll()>=.5;
+  return {group,x:run.split?(east?531:109):(east?274:98),y:0,at:4.6+roll()*2.5,
     stage:'waiting',t:0,targets:[],left:0};
 }
 
 export function tickFlank(g,dt,maxLive) {
   const r=g.run,f=r.flank;
   if(!f)return;
-  const pan=f.x<160?-.71:.42;
+  const pan=f.x<160?-.71:f.x>400?.71:.42;
   if(f.stage==='waiting') {
     if(r.waveTime<f.at)return;
     f.stage='warning';

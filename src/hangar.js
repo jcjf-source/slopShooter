@@ -1,3 +1,5 @@
+import { Jukebox } from './jukebox.js';
+import { TRACKS } from './score.js';
 import { SECTORS } from './routes.js';
 import { MODS, modFor, tuneColor } from './mods.js';
 import { DEFAULT_MIX } from './mixer.js';
@@ -30,11 +32,11 @@ const tabs=(entries,current)=>entries.map(([id,name])=>
 const OK='<button data-close class="btn">Done '+icon('check')+'</button>';
 const pages={
   horde:'Deployment',op:'Deployment',daily:'Deployment',kits:'Loadout',reserve:'Loadout',mods:'Loadout',heat:'Loadout',
-  profile:'Codex',evolutions:'Codex',sectors:'Codex',help:'Field guide',settings:'Settings',
+  profile:'Codex',evolutions:'Codex',sectors:'Codex',threats:'Codex',help:'Field guide',settings:'Settings',music:'Soundtrack',
 };
 const hordeNav=[['horde','Endless horde'],['op','Operations'],['daily','Daily breach']];
 const loadNav=[['kits','Starting kit'],['reserve','Reserve'],['mods','Mods'],['heat','Heat']];
-const codexNav=[['profile','Career'],['evolutions','Evolutions'],['sectors','Sectors']];
+const codexNav=[['profile','Career'],['evolutions','Evolutions'],['sectors','Sectors'],['threats','Enemies']];
 const perkName=id=>LEVEL_PERKS.find(p=>p.id===id).name;
 const rules=modifiers=>DIRECTIVES.filter(d=>modifiers.includes(d.id))
   .map(d=>`<div class="rule"><b>${d.name}</b> ${d.desc}</div>`).join('');
@@ -73,9 +75,10 @@ export function readDisplay() {
   let raw;
   try {raw=JSON.parse(localStorage.getItem('slopDisplay'));} catch {}
   const opts={ ...DEFAULT_MIX, quality:'auto', reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,
-    muted:false, music:true, numbers:true, autoAim:true,autoRecruit:false,autoDraft:false };
+    muted:false, music:true, scoreTrack:null, numbers:true, autoAim:true,autoRecruit:false,autoDraft:false };
   if(!raw||typeof raw!=='object')return opts;
   if(['auto','eco','balanced','ultra'].includes(raw.quality))opts.quality=raw.quality;
+  if(Number.isInteger(raw.scoreTrack) && TRACKS[raw.scoreTrack])opts.scoreTrack=raw.scoreTrack;
   for(const [key,value] of Object.entries(opts)){
     if(typeof value==='boolean' && typeof raw[key]==='boolean')opts[key]=raw[key];
     if(typeof value==='number' && Number.isFinite(raw[key]))opts[key]=Math.round(Math.max(0,Math.min(100,raw[key])));
@@ -88,6 +91,7 @@ export class Hangar {
     this.g=game;
     this.ui=ui;
     this.opts=readDisplay();
+    this.box=new Jukebox(game);
     this.page='';
     this.op=game.plan.op;
     this.apply();
@@ -124,6 +128,8 @@ export class Hangar {
     const g=this.g,o=this.opts;
     if(g.renderer.budget.mode!==o.quality)g.renderer.setQuality(o.quality);
     g.audio.setMute(!!o.muted);
+    if(!o.music || o.muted || !o.score || !o.master)this.box.close();
+    g.audio.trackOverride=o.scoreTrack;
     g.audio.setMusic(!!o.music);
     g.audio.setMix(o);
     g.autoAim=!!o.autoAim;
@@ -146,10 +152,10 @@ export class Hangar {
     $('btnMusic').setAttribute('aria-pressed',String(this.g.audio.musicOn));
   }
   toggle(name,value) {
-    this.opts[name]=value??!this.opts[name];
+    this.opts[name]=value===undefined?!this.opts[name]:value;
     this.apply();
     try{localStorage.setItem('slopDisplay',JSON.stringify(this.opts));}catch{}
-    if(this.page==='settings')this.draw(true);
+    if(this.page==='settings'||this.page==='music')this.draw(true);
   }
   title() {
     const g=this.g;
@@ -183,12 +189,15 @@ export class Hangar {
     }
     if(page==='mods' && (this.page==='kits'||this.page==='reserve'))
       this.modKit=this.page==='kits'?this.g.plan.kit:this.g.plan.reserve;
+    if(this.page==='music' && page!=='music')this.box.close();
+    if(page==='music' && this.page!=='music')this.box.open();
     this.page=page;
     this.draw();
     $('hangar').classList.remove('hidden');
     $('btnCloseHangar').focus({preventScroll:true});
   }
   close() {
+    if(this.page==='music')this.box.close();
     this.page='';
     $('hangar').classList.add('hidden');
     if(!this.g.range && this.g.state==='menu'){
@@ -202,6 +211,12 @@ export class Hangar {
     const b=e.target.closest('button');
     if(!b||b.disabled)return;
     const d=b.dataset, g=this.g;
+    if(d.music!==undefined) {
+      this.box.handle(d.music,this);
+      if(d.music!=='pin')this.draw(true);
+      $('hangarBody').querySelector('[data-music="'+d.music+'"]')?.focus({preventScroll:true});
+      return;
+    }
     if(d.page) {
       if(this.page==='horde'&&loadNav.some(([id])=>id===d.page))g.plan.mode='horde';
       return this.open(d.page);
@@ -211,11 +226,11 @@ export class Hangar {
       const page = this.page;
       this.close();
       const id=page==='mods'?this.modKit:page==='reserve'?g.plan.reserve:g.plan.kit;
-      g.startRange(id,page,d.range?Number(d.range):g.plan.mods[id]);
+      g.startRange(id,page,d.range?Number(d.range):g.plan.mods[id],page==='threats');
       return;
     }
     if (d.defaults !== undefined) {
-      Object.assign(this.opts,DEFAULT_MIX,{ muted:false, music:true });
+      Object.assign(this.opts,DEFAULT_MIX,{ muted:false, music:true, scoreTrack:null });
       this.toggle('muted',false);
       return;
     }
@@ -332,17 +347,26 @@ export class Hangar {
           }).join('')}</div>`;
         footer='<button class="link" data-reset>Clear all</button>'+OK;
       }
-    }else if(page==='profile'||page==='evolutions'||page==='sectors'){
+    }else if(codexNav.some(([id])=>id===page)){
       nav=tabs(codexNav,page);
       note=Object.keys(g.save.archive.evolved).length+' / '+EVOLUTIONS.length+' evolved';
       if(page==='sectors')note=g.save.archive.sectors.filter(s=>s.dangerous).length+' / 7 high risk';
-      body=page==='profile'?career(g):page==='sectors'?sectorBook(g):codex(g);
-    }else if(page==='settings')body=settings(this.opts,g);
+      if(page==='threats') {
+        note='Horde intel';
+        if(g.state==='menu')footer=`<button data-range class="btn alt" ${g.renderer.supported?'':'disabled'}>${icon('cross')} Try twin rifts</button>` + OK;
+      }
+      body=page==='profile'?career(g):page==='sectors'?sectorBook(g):page==='threats'?threats():codex(g);
+    }else if(page==='music'||page==='settings'){
+      nav=tabs([['settings','Game & audio'],['music','Soundtrack']],page);
+      body=page==='music'?this.box.view():settings(this.opts,g);
+      if(page==='music')note=TRACKS.length+' tracks';
+    }
     else body=guide(g);
     $('hangarTitle').textContent=pages[page];
     $('hangarNote').textContent=note;
     $('hangarNav').innerHTML=nav;
     panel.innerHTML=body;
+    if(page==='music')this.box.spectrum($('spectrum'));
     $('hangarFooter').innerHTML=footer;
     panel.scrollTop=top;
     const list=panel.querySelector('.opList');
@@ -428,6 +452,26 @@ function codex(g) {
         <span class="text"><b>Evolution</b> · ${e.desc()}</span></article>`;
     }).join('')}</div>`;
 }
+function threats() {
+  const units=[
+    ['custodian','Custodian','Wave 3','Silence the green banner before the rally. Killing the Custodian takes the speed boost away from its escort.','#73ffb8'],
+    ['harrier','Harrier','Wave 7','The orange circle marks its landing. Move out of the ring or take it down before impact.','#ffab67'],
+    ['leech','Leech','Wave 8','Dash to cut the purple tether. A full drain costs 25% charge or 1.5 seconds of active Overdrive.','#e292ff'],
+    ['bellkeeper','Bellkeeper','Wave 11+','Kill it during the chime to stop the pulse. Once the gold ring spreads, dash through it or outrun it.','#ffe479'],
+    ['colossus','Siege Colossus','Wave 2','Keep hitting the plates to interrupt its salvo. Overlapping blasts lose power. Each broken plate exposes more of the core and adds 25% damage.','#ff9659'],
+  ];
+  return `<div class="bestiary">${units.map(([id,name,wave,desc,col])=>
+    `<article class="tile specimen" style="--c:${col}">
+      <img width="100" height="100" src="./assets/kits/${id}.webp" alt="">
+      <div><span class="kitTitle"><b>${name}</b><small>${wave}</small></span>
+      <span class="text">${desc}</span></div></article>`).join('')}
+    <article class="tile"><span class="kitTitle">${icon('cross')}<b>Twin rifts</b></span>
+      <span class="text">From wave 4, tap a lane or press J / K / L. Shoot down the centre for gates. Earn five medals on each side where fewer than 12 troops cross the line.</span></article>
+    <article class="tile" style="--c:#ffcb6e"><span class="kitTitle">${icon('horde')}<b>Adaptation</b></span>
+      <span class="text">Every three waves the horde adapts to your sustained firepower and losses. Clean waves or rapid squad growth raise threat. Heavy losses lower it. Temporary boosts are ignored.</span></article>
+    </div>`;
+}
+
 function settings(o,g) {
   return `<div class="sectionHead">Rendering</div>
     <div class="tabs quality">${['auto','eco','balanced','ultra'].map(q=>
@@ -450,6 +494,8 @@ function guide(g) {
     ['horde','Hold the bridge','Drag anywhere on the battlefield to move, or use WASD or the arrow keys. Your squad fires automatically. Stay left to fight the horde.'],
     ['cross','Touch aim','Move with one thumb and drag a second finger to override auto-aim. Release to resume targeting. With auto-aim off, drag on the left to move and on the right to aim.'],
     ['gate','Claim gates','Cross to the right near the bottom of the bridge. Shoot a gate to improve it, then step through to collect it. Return left before the horde breaks through.'],
+    ['horde','Twin rifts','In Horde, watch for two portals from wave 4. Tap a lane or use J / K / L. Drag or steer to take over. Cross behind the striped line to switch sides. The centre holds the gates.'],
+    ['shield','Threat level','Every three Horde waves, the enemy adapts to your build. Fast growth and low losses raise threat. Heavy losses bring relief. Open the Codex to learn how to counter each new enemy.'],
     ['rifle','Swap & Quickdraw','Tap Swap or press Q. Your old weapon becomes your reserve when you take a new weapon gate. Both keep your current MK and rarity. Swap within 1.65 seconds of a perfect dash for +50% damage and instant spin, focus or first rail shot.'],
     ['cross','Intercept flanks','After wave 5, a warning marks where a group will break through. Clear every marked unit in four seconds for +2 MK on both weapons.'],
     ['hex','Secure relays','Stand inside a marked ring until it fills. A moving relay takes a steady hand. Rewards include free perk choices and reinforcements.'],

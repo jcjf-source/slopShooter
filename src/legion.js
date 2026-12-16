@@ -178,6 +178,136 @@ export function invader(heavy=false) {
   return f.mesh();
 }
 
+// The strike leaders keep their outline at every quality setting.
+// Their armour, luminous insignia and moving joints use the existing rig.
+export function specialist(kind) {
+  const f=new Forge();
+  if(kind==='custodian'){
+    const jade=[.06,3.7,1.45,0];
+    legs(f,true);
+    f.plate(0,.51,0,.43,.32,.34,iron,1.33);
+    f.plate(0,.675,0,.64,.188,.42,paint,1.17);
+    f.plate(0,.768,0,.72,.052,.416,brass,.88);
+    faceplate(f,jade,true);
+    // Tall green war standards on either side of the hood. Repeated
+    // upward chevrons echo the speed boost carried by the outriders.
+    for(const s of [-1,1]){
+      f.span(side(s,.26,.56,-.16),side(s,.366,1.27,-.175),.066,.041,brass);
+      f.face([[s*.24,.81],[s*.425,.72],[s*.53,1.27],[s*.316,1.18]],-.213,.071,iron);
+      f.face([[s*.28,.824],[s*.39,.76],[s*.49,1.215],[s*.34,1.15]],-.138,.03,paint);
+      f.span(side(s,.348,.853,-.087),side(s,.42,1.159,-.087),.026,.019,jade,4);
+      f.span(side(s,.379,1.169,-.176),side(s,.476,1.326,-.175),.064,.002,brass,4);
+      f.part=s*2;
+      f.span(side(s,.329,.67,0),side(s,.458,.365,.056),.14,.11,carbon);
+      f.plate(s*.394,.72,0,.344,.16,.416,iron,.78,s*.03);
+      f.plate(s*.395,.778,0,.347,.076,.364,paint,.75);
+      f.plate(s*.453,.419,.078,.241,.214,.287,brass,1.15);
+      f.face([[s*.278,.58],[s*.682,.707],[s*.55,.121],[s*.318,.237]],.163,.105,iron);
+      f.face([[s*.31,.552],[s*.637,.654],[s*.522,.177],[s*.35,.265]],.267,.022,paint);
+      for(let i=0;i<2;i++){
+        const height=.33+i*.12;
+        f.face([[s*.371,height],[s*.566,height+.067],[s*.563,height+.116],[s*.369,height+.052]],.289,.019,jade);
+      }
+      f.part=0;
+      f.face([[0,.724],[s*.244,.588],[s*.231,.518],[0,.64]],.235,.021,jade);
+      f.face([[0,.58],[s*.177,.483],[s*.146,.428],[0,.512]],.199,.022,brass);
+    }
+  } else if(kind==='harrier'){
+    const fire=[4,1,.04,0];
+    f.plate(0,.498,-.049,.283,.292,.391,carbon,1.61);
+    f.plate(0,.683,.032,.504,.164,.41,paint,.52,0,.085);
+    f.plate(0,.723,.23,.345,.213,.34,iron,.63,0,-.081);
+    f.face([[-.16,.728],[0,.658],[.16,.728],[0,.505]],.365,.062,fire);
+    for(const s of [-1,1]){
+      // Reverse knees, talons and a swept, four-bladed orange fan.
+      f.part=s;
+      const knee=side(s,.372,.435,.22),heel=side(s,.44,.129,-.18);
+      f.span(side(s,.104,.441,0),knee,.126,.086,shell);
+      f.span(knee,heel,.095,.046,iron);
+      f.span(heel,side(s,.381,.028,.105),.051,.021,brass);
+      f.span(side(s,.381,.039,.101),side(s,.359,.012,.292),.049,.002,fire,4);
+      f.plate(s*.387,.398,.186,.131,.19,.189,paint,.85,-s*.057,.102);
+      f.part=s*2;
+      f.span(side(s,.209,.609,.055),side(s,.472,.731,.109),.108,.083,iron);
+      f.span(side(s,.471,.731,.116),side(s,.597,.351,.464),.093,.046,paint,4);
+      f.span(side(s,.592,.356,.449),side(s,.406,.187,.588),.059,.002,fire,4);
+      f.part=s*4;
+      for(let i=0;i<4;i++){
+        const x=.685+i*.091, y=1.26-i*.225;
+        f.face([[s*.167,.687],[s*x,y],[s*(x-.227),y-.18],[s*.163,.52]],-.16-i*.044,.083,i===1?brass:paint);
+        f.span(side(s,.238,.658,-.058-i*.044),side(s,x-.018,y-.01,-.088-i*.044),.033,.006,i%2?iron:fire,4);
+      }
+      f.part=0;
+      f.span(side(s,.073,.821,.164),side(s,.214,.98,-.027),.047,.003,iron);
+      f.face([[s*.032,.76],[s*.187,.793],[s*.094,.704]],.382,.033,fire);
+    }
+  } else if(kind==='leech'){
+    const pink=[3.84,.09,2.43,0];
+    const site=(a,r,z)=>[Math.cos(a)*r,.694+Math.sin(a)*r,z];
+    // A hollow wheel with a recessed eye, suspended above the deck.
+    for(let i=0;i<12;i++){
+      const a=Math.PI*i/6,b=a+.5;
+      f.span(site(a,.344,0),site(b,.344,0),.103,.083,i%2?iron:paint,5);
+      f.span(site(a,.339,.101),site(b,.339,.101),.027,.023,pink,4);
+      if(i%2===0){
+        f.span(site(a,.371,0),site(a+.19,.574,-.117),.129,.006,paint,4);
+        f.span(site(a,.361,.128),site(a+.19,.55,-.062),.026,.006,violet,4);
+      }
+    }
+    f.part=5;
+    f.span([0,.698,-.181],[0,.698,.062],.151,.245,carbon,8);
+    f.span([0,.698,.064],[0,.698,.184],.228,.166,violet,8);
+    f.span([0,.698,.186],[0,.698,.196],.129,.126,iron,8);
+    f.face([[-.066,.698],[0,.83],[.066,.698],[0,.566]],.198,.046,pink);
+    for(const s of [-1,1]){
+      f.part=s*4;
+      for(let i=0;i<3;i++){
+        const mid=side(s,.48+.108*i,.312+.175*i,-.084);
+        const tip=side(s,.223+.207*i,-.014+.116*i,.131);
+        f.span(side(s,.21,.568+.13*i,-.068),mid,.085,.061,iron);
+        f.span(mid,tip,.078,.004,i===1?paint:shell,4);
+        f.span([mid[0],mid[1],.006],tip,.021,.003,pink,4);
+      }
+    }
+  } else if(kind==='bellkeeper'){
+    const sun=[3.6,2.36,.12,0];
+    const bronze=[.47,.18,.035,0];
+    const slate=[.081,.037,.098,0];
+    // A walking belfry. The suspended clapper and open arches leave a
+    // readable negative space even when the brass silhouette is backlit.
+    legs(f,false);
+    f.plate(0,.413,0,.59,.113,.37,iron,1.32);
+    f.plate(0,.475,0,.82,.049,.451,bronze,.94);
+    f.plate(0,1.053,0,.82,.093,.42,slate,.76);
+    f.plate(0,1.115,0,.59,.084,.37,brass,.55);
+    f.plate(0,1.225,0,.31,.19,.18,bronze,.034);
+    for(const s of [-1,1]){
+      f.span(side(s,.328,.482,0),side(s,.328,1.08,0),.084,.078,bronze,6);
+      f.plate(s*.324,.685,.064,.063,.347,.041,sun,1);
+      f.plate(s*.324,.83,0,.174,.063,.215,paint,.8);
+      f.span(side(s,.322,.86,.043),side(s,.12,1.044,.043),.054,.048,brass);
+      f.span(side(s,.391,.592,-.065),side(s,.628,1.192,-.114),.134,.004,slate,4);
+      f.span(side(s,.448,.626,.021),side(s,.726,.966,-.055),.098,.005,brass,4);
+      f.span(side(s,.387,.636,.021),side(s,.587,1.062,-.058),.026,.002,sun,4);
+      f.face([[s*.072,.423],[s*.432,.53],[s*.53,.049],[s*.126,.152]],.14,.094,slate);
+      f.face([[s*.168,.38],[s*.376,.46],[s*.441,.115],[s*.2,.186]],.233,.022,bronze);
+      f.span(side(s,.222,.362,.263),side(s,.362,.236,.264),.026,.012,sun,4);
+    }
+    // The clapper uses the shoulder joint of the walking rig as its hinge.
+    f.part=2;
+    f.span([0,.437,.121],[0,.71,.121],.048,.027,carbon);
+    f.plate(0,.535,.125,.112,.139,.135,sun,.97);
+    f.part=0;
+    f.plate(0,.764,.089,.43,.263,.436,brass,.63);
+    f.plate(0,.923,.089,.278,.101,.294,bronze,.48);
+    f.plate(0,.643,.089,.531,.101,.513,bronze,.76);
+    f.plate(0,.608,.089,.553,.035,.543,sun,.95);
+    f.part=5;
+    f.face([[-.079,.783],[0,.86],[.079,.783],[0,.688]],.281,.045,sun);
+  } else throw new Error('Unknown enemy specialist '+kind);
+  return f.mesh();
+}
+
 // Six guardians share an engine block, each with a distinct silhouette.
 // All the smaller emissive strips and recessed facets live in one draw.
 export function guardian(kind) {

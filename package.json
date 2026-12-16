@@ -8,7 +8,7 @@
     "vendor": "node scripts/vendor.mjs",
     "start": "node server.mjs",
     "portraits": "node scripts/portraits.mjs",
-    "test": "node tests/sim.mjs && node tests/arsenal.mjs && node tests/tuning.mjs && node tests/progression.mjs && node tests/settings.mjs && node tests/flanks.mjs",
+    "test": "node tests/sim.mjs && node tests/arsenal.mjs && node tests/tuning.mjs && node tests/progression.mjs && node tests/settings.mjs && node tests/flanks.mjs && node tests/lanes.mjs && node tests/specialists.mjs && node tests/pressure.mjs",
     "test:audio": "node tests/audio.mjs",
     "test:browser": "node tests/browser.mjs",
     "test:all": "npm test && npm run test:audio && npm run test:browser",

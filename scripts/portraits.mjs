@@ -11,9 +11,9 @@ await withBrowser(async (browser, origin) => {
   await page.route('**/__studio', route => route.fulfill({ contentType:'text/html',
     body: '<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script>' }));
   await page.goto(origin + '/__studio');
-  const portraits = await page.evaluate(async () => {
+  const portraits = await page.evaluate(async enemiesOnly => {
     const THREE = await import('three');
-    const { WEAPONS } = await import('/src/data.js');
+    const { WEAPONS, ENEMY_TYPES } = await import('/src/data.js');
     const { kitModel } = await import('/src/kitModels.js');
     const { studioProbe } = await import('/src/surfaces.js');
     const renderer = new THREE.WebGLRenderer({ alpha:true, antialias:true, preserveDrawingBuffer:true });
@@ -45,31 +45,51 @@ await withBrowser(async (browser, origin) => {
           '#include <emissivemap_fragment>\ntotalEmissiveRadiance+=vColor.rgb*step(1.44,max(vColor.r,max(vColor.g,vColor.b)));');
     };
     const files = {};
-    for (const weapon of WEAPONS) {
-      const geo = kitModel(weapon.id,true);
+    function frame(id,geo,aspect,color) {
       const obj = new THREE.Mesh(geo,material);
-      rim.color.set(weapon.color);
-      obj.rotation.z = .22;
+      rim.color.set(color);
+      if (aspect < 1) obj.rotation.z = .22;
       obj.updateMatrixWorld();
       const bounds = new THREE.Box3().setFromBufferAttribute(geo.clone().applyMatrix4(obj.matrixWorld)
         .applyMatrix4(camera.matrixWorldInverse).attributes.position);
       const centre = bounds.getCenter(new THREE.Vector3());
       const size = bounds.getSize(new THREE.Vector3());
-      const extent = Math.max(size.x,size.y/.44) * .544;
+      const extent = Math.max(size.x,size.y/aspect) * .544;
       camera.left = centre.x - extent;
       camera.right = centre.x + extent;
-      camera.top = centre.y + extent*.44;
-      camera.bottom = centre.y - extent*.44;
+      camera.top = centre.y + extent*aspect;
+      camera.bottom = centre.y - extent*aspect;
       camera.updateProjectionMatrix();
       scene.add(obj);
       renderer.render(scene,camera);
-      files[weapon.id] = renderer.domElement.toDataURL('image/webp', .944).split(',')[1];
+      files[id] = renderer.domElement.toDataURL('image/webp', .944).split(',')[1];
       scene.remove(obj);
       geo.dispose();
     }
+    if (!enemiesOnly) for (const w of WEAPONS) frame(w.id,kitModel(w.id,true),.44,w.color);
+
+    // Bake the same per-instance tint as crowd.js into transparent stills.
+    const { guardian, specialist } = await import('/src/legion.js');
+    const { specialists } = await import('/src/specialists.js');
+    renderer.setSize(256,256);
+    camera.position.set(2.5,2.25,8);
+    camera.lookAt(0,0,0);
+    camera.updateMatrixWorld();
+    material.metalness = .52;
+    for (const [id, def] of Object.entries({ ...specialists, colossus:ENEMY_TYPES.colossus })) {
+      const geo=id==='colossus'?guardian('siege'):specialist(id);
+      const [x,y,z]=def.scale;
+      geo.scale(x/y,1,z/y);
+      const c=geo.attributes.color;
+      for (let i=0;i<c.count;i++) {
+        const mask=c.getW(i);
+        for (let j=0;j<3;j++) c.array[4*i+j] *= 1 + mask * (def.color[j]-1);
+      }
+      frame(id, geo, 1, def.ink||'#ff763a');
+    }
     renderer.dispose();
     return files;
-  });
+  }, process.argv.includes('--enemies'));
   for(const [id, data] of Object.entries(portraits)) {
     const file = Buffer.from(data,'base64');
     writeFileSync(new URL(id+'.webp',root),file);

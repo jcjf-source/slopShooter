@@ -445,7 +445,7 @@ export const GATE_TYPES = [
     label: (g, m, t = 0) => `+${Math.round(Math.min(30, 10 * m)) + t * 5}% Move Speed`,
     apply: (g, m, t = 0) => {
       const pct = (Math.round(Math.min(30, 10 * m)) + t * 5) / 100;
-      g.stats.moveSpeed = Math.min(2.6, g.stats.moveSpeed + pct);
+      g.stats.moveSpeed = Math.max(g.stats.moveSpeed, Math.min(2.6, g.stats.moveSpeed + pct));
     },
   },
   {
@@ -453,7 +453,7 @@ export const GATE_TYPES = [
     label: (g, m, t = 0) => `+${Math.min(4, Math.max(1, Math.round(0.9 * m))) + t} Armour`,
     apply: (g, m, t = 0) => {
       const add = Math.min(4, Math.max(1, Math.round(0.9 * m))) + t;
-      g.stats.armor = Math.min(30, g.stats.armor + add);
+      g.stats.armor = Math.max(g.stats.armor, Math.min(30, g.stats.armor + add));
     },
   },
   {
@@ -514,7 +514,7 @@ export const DUO_SYNERGIES = [
   { id: 'implosion_chain', req: ['vortex', 'execute'], name: 'Implosion Chain', icon: '🌀☠️', desc: 'Kills inside a Vortex expand it & trigger bonus chain-detonations!' },
   { id: 'arc_conduit', req: ['chain', 'ricochet'], name: 'Arc Conduit', icon: '⚡☄️', desc: 'Every Ricochet bounce unleashes a free Chain-Lightning jump!' },
   { id: 'carpet_barrage', req: ['homing', 'blast_amp'], name: 'Carpet Barrage', icon: '🚀💣', desc: 'Homing Micro-Missiles split into 3 cluster sub-munitions!' },
-  { id: 'blood_frenzy', req: ['supercrit', 'vamp'], name: 'Blood Frenzy', icon: '💥🩸', desc: 'Hyper-Crits have a 15% chance to instantly recruit +1 Trooper!' },
+  { id: 'blood_frenzy', req: ['supercrit', 'vamp'], name: 'Blood Frenzy', icon: '💥🩸', desc: 'Hyper-crits have a 15% chance to recruit a trooper. One per enemy in Horde.' },
   { id: 'overclock_swarm', req: ['overclock', 'drones'], name: 'Overclocked Swarm', icon: '🔥🛸', desc: 'Orbital Drones fire 2× faster!' },
 ];
 

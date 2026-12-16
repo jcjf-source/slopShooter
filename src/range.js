@@ -1,5 +1,6 @@
 import { Enemy, GatePair } from './entities.js';
 import { WEAPON_MAP } from './data.js';
+import { steerX, TWIN } from './lanes.js';
 import { clamp } from './utils.js';
 
 // The range reuses the squad, collision, weapon, effects and rendering paths.
@@ -10,16 +11,17 @@ export const TARGETS = [
   { name: 'Shields', kind: 'shooter', rows: 4, cols: 6, step: 51, hp: 324, speed: 24 },
   { name: 'Column', kind: 'zombie', rows: 14, cols: 1, step: 51, hp: 396, speed: 32 },
   { name: 'Siege', kind: 'colossus', rows: 1, cols: 1, step: 0, hp: 38000, speed: 0 },
+  { name: 'Twin rifts', kind: 'runner', rows: 8, cols: 5, step: 32, hp: 126, speed: 50, split: true },
 ];
 export const GRADES = [0, 2, 3, 5, 8];
 export const SQUADS = [8, 1, 48];
 
 export class RangeSession {
-  constructor(id, returnPage = '') {
+  constructor(id, returnPage = '', twin = false) {
     this.id = id;
     this.returnPage = returnPage;
     this.variant = 0;
-    this.target = 0;
+    this.target = twin ? TARGETS.findIndex(t => t.split) : 0;
     this.grade = 0;
     this.size = 0;
     this.distance = 1;
@@ -31,13 +33,17 @@ export class RangeSession {
     const old = g.range ? g.squad : null;
     g.audio.stopWeapon?.();
     g._resetRuntime(this);
+    const { rows, cols, step, split = false } = TARGETS[this.target];
+    g.run.split = split;
+    if (split) g.renderer.setSplit?.(true);
     g.state = 'playing';
     g.phase = 'range';
     g.weaponRar = GRADES[this.grade];
     g.squad.count = SQUADS[this.size];
     g.squad.sync(true);
-    g.squad.x = old?.x ?? 190;
+    const x = old?.x ?? (split ? TWIN.left.centre : 190);
     g.squad.y = old?.y ?? 732;
+    g.squad.x = steerX(g, x, x, g.squad.y);
     g.aim.x = 191;
     g.aim.y = 251;
     g.odCharge = 100;
@@ -48,11 +54,11 @@ export class RangeSession {
     this.next = .1;
     this.elapsed = 0;
     this.targets = [];
-    this.front = this.distance ? 320 : 564;
-    const { rows, cols, step } = TARGETS[this.target];
-    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+    this.front = this.distance ? 320 : split ? 454 : 564;
+    const banks = split ? [TWIN.left.centre, TWIN.right.centre] : [190];
+    for (const centre of banks) for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
       this.targets.push({
-        x: 190 + (j - (cols-1)*.5) * step * (this.target === 0 ? .951 : 1),
+        x: centre + (j - (cols-1)*.5) * step * (this.target === 0 ? .951 : 1),
         y: this.front - i*step, phase: i*.374 + j*1.72, enemy: null,
       });
     }

@@ -14,15 +14,15 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "./assets/vendor/three.js"
+        "three": "./assets/vendor/three.js?bridge=2"
       }
     }
   </script>
-  <link rel="modulepreload" href="./assets/vendor/three.js">
-  <link rel="stylesheet" href="./styles.css?v=2026.12.16.2">
+  <link rel="modulepreload" href="./assets/vendor/three.js?bridge=2">
+  <link rel="stylesheet" href="./styles.css?v=2026.12.16.3">
   <script>
     (function () {
-      var APP_VER = '2026.12.16.2';
+      var APP_VER = '2026.12.16.3';
       if (location.protocol === 'file:') return;
       fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -80,7 +80,7 @@
       panel.querySelector('img').decode?.().then(() => update(18, 'Loading engine')).catch(() => {});
       const assets = window.PerformanceObserver && new PerformanceObserver(entries => {
         for (const entry of entries.getEntries()) {
-          if (entry.name.endsWith('/assets/vendor/three.js')) update(44, 'Loading game systems');
+          if (entry.name.includes('/assets/vendor/three.js')) update(44, 'Loading game systems');
         }
       });
       assets?.observe({type:'resource', buffered:true});
@@ -123,8 +123,15 @@
         <div><span id="hDps">0</span><small>DPS</small></div>
         <div><span id="hScore">0</span><small>PTS</small></div>
       </div>
-      <div class="xpRow"><span id="hLevel">LV 1</span><div class="track"><div id="hXp"></div></div></div>
+      <div class="xpRow"><span id="hLevel">LV 1</span><div class="track"><div id="hXp"></div></div>
+        <span id="hAdapt" class="hidden"></span>
+      </div>
     </section>
+    <div id="frontLine" class="hidden" role="group" aria-label="Move squad to a lane">
+      <button id="frontL" data-lane="left" title="Move to left front (J)">Left <b id="frontLeft"></b><i></i></button>
+      <button id="frontC" data-lane="centre" title="Move to gates (K)"><i data-icon="gate"></i>Gates</button>
+      <button id="frontR" data-lane="right" title="Move to right front (L)">Right <b id="frontRight"></b><i></i></button>
+    </div>
     <div id="fieldNote"></div>
     <div id="powers"></div>
     <div id="combo" class="hidden"></div>
@@ -340,6 +347,6 @@
     </div>
   </section>
 
-  <script type="module" onerror="window.boot?.failed()" src="./src/main.js?v=2026.12.16.2"></script>
+  <script type="module" onerror="window.boot?.failed()" src="./src/main.js?v=2026.12.16.3"></script>
 </body>
 </html>

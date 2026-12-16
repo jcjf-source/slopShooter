@@ -107,7 +107,7 @@ assert.equal(getWeaponMatchup('sniper',{armor:'heavy'}).mult,1.55);
 assert.ok(getWeaponMatchup('rifle',{armor:'heavy'},1).mult>1);
 assert.ok(getWeaponMatchup('laser',{shielded:true}).mult>1);
 assert.ok(getWeaponMatchup('shotgun',{evasive:true}).mult>1);
-console.log('All 30 range matchups, rolling DPS, maximum range squad and career isolation ✓');
+console.log(`All ${WEAPONS.length * TARGETS.length} range matchups, rolling DPS, maximum range squad and career isolation ✓`);
 
 {
   const g=fixture('scatter');

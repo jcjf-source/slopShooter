@@ -8,6 +8,8 @@ With Node installed, run `node server.mjs` in this folder and open [localhost on
 
 Start with **Vanguard** and keep **Scatter Cannon** in reserve. The squad fires automatically. On the left, clear the horde. On the right, shoot a gate to improve its reward, then cross it. If an enemy breaks through, defend the front of the formation. Stand inside a relay until the ring fills for another reward.
 
+On **Twin Rifts**, the conveyor moves to the centre. Tap **Left**, **Gates** or **Right** above the bridge, or press J, K or L. The squad travels at normal speed. You can steer manually at any time. The striped line marks where the two sides meet. Enemies past that line can be hit from either side. Earn five extra medals per side by letting fewer than 12 troops cross. The first split waves are 4 and 8. Later sectors have three each, with positions chosen from the run seed.
+
 On wave 6, watch for the orange flank warning. A group breaks through closer to you. Clear the marked group within four seconds to earn two weapon marks. A new weapon gate puts the previous weapon in reserve. Both slots keep the current mark and rarity.
 
 ## Controls
@@ -16,6 +18,7 @@ On wave 6, watch for the orange flank warning. A group breaks through closer to 
 | --- | --- | --- |
 | Move | WASD or arrows | Drag on the field |
 | Aim | T toggles auto-aim and mouse aim | With auto-aim, a second drag takes over until you lift. In manual mode use the left half for movement and the right for aim. |
+| Select a lane on Twin Rifts | J, K or L | Tap Left, Gates or Right |
 | Dash | Space or right click | Dash |
 | Swap | Q | Swap |
 | Overdrive | E | Overdrive |
@@ -44,11 +47,25 @@ In **Firing Range**, test any stock weapon or mod regardless of unlocks. Try **S
 | Key | Range function |
 | --- | --- |
 | 1–6 | Select a weapon in the order above |
-| Q | Cycle Swarm, Armour, Shields, Column and Siege |
+| Q | Cycle Swarm, Armour, Shields, Column, Siege and Twin Rifts |
 | C | Change distance |
 | V | Change rarity |
 | F | Change squad size |
 | B | Cycle stock and both mods |
+
+## Read the horde
+
+**Codex → Enemies** shows the new threats and opens Twin Rifts practice. These encounters and the threat meter apply to Endless Horde. Operations and Daily Breach keep their own wave plans.
+
+| Enemy | First encounter | Counter |
+| --- | --- | --- |
+| Siege Colossus | Wave 2 | Break a plate to interrupt a salvo. Focus fire on the exposed core. Overlapping blasts have diminishing returns. |
+| Custodian | Wave 3 | Kill the green standard bearer to stop the rally or strip the speed boost from its escort. |
+| Harrier | Wave 7 | Step out of the orange landing zone, or stun it before impact. |
+| Leech | Wave 8 | Dash to sever the purple tether before it drains charge or active Overdrive. |
+| Bellkeeper | Wave 11 onward | Interrupt the chime. If the gold ring escapes, dash through it or move beyond its reach. |
+
+Every three waves, the horde reviews your sustained damage and recent losses. Clean waves and rapid squad growth raise threat. Heavy losses that weaken the squad bring relief. A new upgrade gives you an advantage before the next review. Overdrive and temporary fire-rate boosts are excluded. At threat 5, each **+** signals another layer of resistance earned through a near-flawless streak. Pause to see the next review wave.
 
 ## Build a career
 
@@ -63,6 +80,8 @@ Progress lives in browser storage under `squadSurgeV2`. Use the Armoury export a
 ## Performance and audio
 
 **Auto** starts touch devices on Balanced and desktop on Ultra. It reduces resolution and effects under sustained pressure, then recovers after a stable interval. **Eco** skips the volumetric and bloom passes. **Balanced** uses six depth-aware scattering steps. **Ultra** uses twelve, edge smoothing and dynamic shadows. All three use the same combat rules. Reduced motion suppresses recoil and camera shake.
+
+Open **Settings → Soundtrack** to listen to seven original tracks or their boss mixes. Try **Black Current** for dark house and **Vespers** for the choir. Choose **Pin in game** to use one track in every sector. Tap **Pinned** on that track to return to sector music.
 
 The audio engine starts on interaction. It has separate master, weapon, effects and score levels and a small-speaker mix. The score changes with the sector and responds to bosses, perk drafts and Overdrive. Cue timing uses the Web Audio clock. The art and recording notes are in [Art](docs/ART.md) and [Developer checks](docs/TESTING.md).
 

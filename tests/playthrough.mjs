@@ -1,5 +1,6 @@
 // Exercise the full combat loop at a fixed 30 Hz using the actual mission rules.
 // This is a tuning tool, not an assertion that every strategy must win.
+import { patrol } from './fronts.mjs';
 import { Game } from '../src/game.js';
 import { OPERATIONS, KITS, randomStream } from '../src/operations.js';
 import { getStatSynergy, ASCENSION_NODES, UPGRADES } from '../src/data.js';
@@ -17,7 +18,7 @@ for (let i=0;i<Number(runs);i++) for(const m of cases) {
   Math.random=randomStream('test/'+m.id+'/'+i);
   const g=new Game({setBiome(){},updateCamera(){},pushStreak(){},scroll:0,overdrive:0,chromatic:0,bossDanger:0},{},dummy,dummy);
   g.plan={mode,kit:m.id,op:m.id,heat:process.env.HEAT?.split(',')||[],tier:Number(process.env.TIER||0)};
-  if(mode==='horde')g.save.kills=180000;
+  if(mode==='horde')g.save.kills=m.unlock||0;
   if(process.env.MID_ACCOUNT){
     for(const u of UPGRADES)g.save.up[u.id]=Math.min(6,u.max-1);
   }
@@ -44,7 +45,8 @@ for (let i=0;i<Number(runs);i++) for(const m of cases) {
     const near=g.enemies.some(e=>e.y>540);
     const gate=g.gates.find(p=>p.y>=(process.env.TARGET_GATES?408:535)&&p.y<=sq.y+30&&(!p.slot.weapon||p.slot.weapon===g.weaponId)
       &&getStatSynergy(g.weaponId,p.slot.def.id)!=='nerf');
-    if(gate&& !near){tx=508;ty=650;}
+    if(g.run.split)tx=patrol(g);
+    if(gate&& !near){tx=gate.cx;ty=650;}
     else if(relay?.t>0&&!near){tx=relay.x;ty=relay.y;}
     if(g.drawWindow>.1 && (g.run.mission?.goal==='quickdraws'||process.env.SWAP))g.swapWeapon();
     if(g.odCharge>=100 && (g.boss||g.enemies.length>125))g.triggerOverdrive();
@@ -55,8 +57,18 @@ for (let i=0;i<Number(runs);i++) for(const m of cases) {
       if(h.kind==='beam' && Math.abs((sq.x-h.x1)*(h.y2-h.y1)-(sq.y-h.y1)*(h.x2-h.x1))<28*Math.hypot(h.y2-h.y1,h.x2-h.x1))evade=true;
     }
     if(evade||g.enemyBullets.some(b=>dist2(b.x,b.y,sq.x,sq.y)<57*57)){
-      tx=sq.x>190?54:339;
-      if(sq.dashCd<=0)g.triggerDash({x:Math.sign(tx-sq.x),y:0});
+      if(g.run.split){
+        tx=patrol(g);
+        if(sq.dashCd<=0){
+          // Do not let incoming shots keep steering the pilot away from
+          // the last occupied bank. Dodge towards it or along the bank.
+          const across=Math.abs(tx-sq.x)>124;
+          g.triggerDash(across?{x:Math.sign(tx-sq.x),y:0}:{x:0,y:sq.y>699?-1:1});
+        }
+      }else{
+        tx=sq.x>190?54:339;
+        if(sq.dashCd<=0)g.triggerDash({x:Math.sign(tx-sq.x),y:0});
+      }
     }
     const dist=Math.max(15,Math.hypot(tx-sq.x,ty-sq.y));
     axis.x=clamp((tx-sq.x)/dist,-1,1);
@@ -82,7 +94,7 @@ for (let i=0;i<Number(runs);i++) for(const m of cases) {
     maxStep=Math.max(maxStep,elapsed);
     if(!Number.isFinite(g.score+g.estimateDps()+g.coins+g.xp))throw Error('Non-finite result');
     if(wave!==g.wave) {
-      if(process.env.TRACE==='1')console.log(g.weaponId,'MK'+g.weaponMk,g.dronePower+'d',g.weaponRar+'r', 'wave',wave,'time',(g.run.time-lastTime).toFixed(2),'soldiers',fmtNum(g.squad.count),'damage',fmtNum(g.estimateDps()),'hp',fmtNum(g.diff.hp),'level',g.level);
+      if(process.env.TRACE==='1')console.log(g.weaponId,'MK'+g.weaponMk,g.dronePower+'d',g.weaponRar+'r', 'wave',wave,'time',(g.run.time-lastTime).toFixed(2),'soldiers',fmtNum(g.squad.count),'damage',fmtNum(g.estimateDps()),'hp',fmtNum(g.diff.hp),'level',g.level,'threat',g.run.pressure?.rank??'-','fronts',g.run.split?2:1);
       lastTime=g.run.time;
       wave=g.wave;
     }
