@@ -1,6 +1,7 @@
+import { frontAxis, steerX, clampEnemyX, laneAt, onBelt, TWIN, breach } from './lanes.js';
 import { emitter } from './arsenal.js';
 import { W, dist2, VIEW_H, SPAWN_FAR, FOG_CLEAR, FOG_FAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, pick, weightedPick, fmtNum, toRoman } from './utils.js';
-import { TIERS, WEAPONS, WEAPON_MAP, RARITIES, weaponPerks, ENEMY_TYPES, BOSS_TYPES, BOSS_AFFIXES, GATE_TYPES, POWERUPS, rollRarity, remapStatsForWeapon } from './data.js';
+import { MAX_MULTI, TIERS, WEAPONS, WEAPON_MAP, RARITIES, weaponPerks, ENEMY_TYPES, BOSS_TYPES, BOSS_AFFIXES, GATE_TYPES, POWERUPS, rollRarity, remapStatsForWeapon } from './data.js';
 
 export const MAX_ARMY = 1e12;
 export const MAX_GUNS = 52;
@@ -186,6 +187,7 @@ export class Squad {
       }
     } else {
       const spd = 280 * game.stats.moveSpeed * (game.overdrive > 0 ? 1.25 : 1);
+      if (game.run?.goTo) axis=frontAxis(game,axis,dt*spd);
       this.vx = axis.x * spd;
       this.vy = axis.y * spd;
       this.x += this.vx * dt;
@@ -195,14 +197,7 @@ export class Squad {
     this.x = clamp(this.x, 34, W - 34);
     this.y = clamp(this.y, 400, 790);
 
-    // Keep squad out of the open split-bridge canyon gap when north of DIVIDER_Y_MAX
-    if (this.y < DIVIDER_Y_MAX) {
-      const gapL = DIVIDER_X - DIVIDER_HALF_W - 18;
-      const gapR = DIVIDER_X + DIVIDER_HALF_W + 18;
-      if (this.x > gapL && this.x < gapR) {
-        this.x = prevX < DIVIDER_X ? gapL : gapR;
-      }
-    }
+    this.x = steerX(game,prevX,this.x,this.y);
 
     // Passive HP regen
     if (game.stats.regen > 0 && this.figures.length > 0) {
@@ -280,15 +275,14 @@ export class Squad {
 // Enemy
 // ============================================================================
 export class Enemy {
-  constructor(kind, x, y, diff, roll=rand) {
-    const def = ENEMY_TYPES[kind];
+  constructor(kind, x, y, diff, roll=rand, def=ENEMY_TYPES[kind]) {
     this.kind = kind;
     this.def = def;
     this.x = x;
     this.y = y;
     this.vx = 0;
     this.vy = 0;
-    this.maxHp = def.hp * diff.hp;
+    this.maxHp = def.colossus && diff.colossusHp ? diff.colossusHp : def.hp * diff.hp;
     this.hp = this.maxHp;
     this.speed = def.speed * diff.speed;
     this.entering = y < -560;
@@ -338,10 +332,14 @@ export class Enemy {
 
     const freezeMult = game.powers.freeze > 0 ? 0.28 : this.slow > 0 ? 0.55 : 1.0;
     const sq = game.squad;
-    // While north of the canyon split, steer within the Left Combat Deck; once breached, flank freely
-    const targetX = this.y <= DIVIDER_Y_MAX ? Math.min(sq.x, DIVIDER_X - DIVIDER_HALF_W - 16) : sq.x;
+    // Steer along the bank until the apron opens. Use real distance for
+    // attacks, including the case where the squad is across a divider.
+    const across = game.run.split && laneAt(game,sq.x)!==laneAt(game,this.x);
+    const confined = this.y <= DIVIDER_Y_MAX;
+    const targetX = game.run.split ? clampEnemyX(game,this,sq.x) :
+      confined ? Math.min(sq.x, DIVIDER_X - DIVIDER_HALF_W - 16) : sq.x;
     const dx = targetX - this.x;
-    const dy = sq.y - this.y;
+    const dy = (across ? Math.max(sq.y,DIVIDER_Y_MAX+22) : sq.y) - this.y;
     const d = Math.hypot(dx, dy) || 1;
     const nx = dx / d;
     const ny = dy / d;
@@ -351,7 +349,7 @@ export class Enemy {
     if (this.y < -250) {
       this.y += Math.max(this.speed * freezeMult, this.def.colossus?184:230) * dt;
       if (this.y>=-560)this.entering=false;
-      this.x = clamp(this.x, 22, DIVIDER_X - DIVIDER_HALF_W - this.radius);
+      this.x = clampEnemyX(game,this,this.x);
       return true;
     }
     this.entering=false;
@@ -361,18 +359,28 @@ export class Enemy {
       this.stunTimer -= dt;
       return true;
     }
-    if (this.kind === 'colossus') {
+    if (this.def.specialist) {
+      this.act(dt, game, nx, ny, freezeMult);
+    } else if (this.kind === 'colossus') {
+      if (game.run.pressure && !this.exposed) {
+        this.siegeTime = (this.siegeTime || 0) + dt;
+        if (this.siegeTime >= 10) {
+          this.exposed = true;
+          game.addFloatText(this.x, this.y, 208, 'CORE EXPOSED', '#68fff1', 16);
+          game.audio.armorBreak?.(4);
+        }
+      }
       if (this.salvoPause > 0) {
         // Halted in place while launching a dodgeable missile barrage
         this.salvoPause -= dt * freezeMult;
         this.salvoCd = (this.salvoCd || 0) - dt * freezeMult;
         if (this.salvoShots > 0 && this.salvoCd <= 0) {
           this.salvoShots--;
-          this.salvoCd = 0.42;
+          this.salvoCd = this.openingPair ? .56 : .42;
           // 1 aimed dodgeable impact circle + 1 flanking missile shot
           const hx = clamp(sq.x + game.run.enemyRandom(-48, 48), 44, W - 44);
           const hy = clamp(sq.y + game.run.enemyRandom(-36, 36), VIEW_H * 0.42, VIEW_H - 64);
-          game.addCircleHazard(hx, hy, 74, 1.25, this.dmg * 1.15, false, 0.07, 'Colossus missiles');
+          game.addCircleHazard(hx, hy, 74, this.openingPair ? 1.55 : 1.25, this.dmg * 1.15, false, 0.07, 'Colossus missiles');
           const mDx = hx - this.x;
           const mDy = hy - this.y;
           const mDist = Math.hypot(mDx, mDy) || 1;
@@ -389,11 +397,15 @@ export class Enemy {
           );
           game.spawnGlowParticle(this.x, this.y, 190, 42, [1.0, 0.48, 0.14], 0.22);
         }
-      } else if (this.y > -120 && this.atkCd <= 0) {
+      } else if (this.y > (game.run.pressure ? -220 : -120) && this.atkCd <= 0) {
         // Pause march & telegraph missile salvo!
         this.salvoPause = 1.65;
-        this.salvoShots = 3;
-        this.salvoCd = 0.25;
+        // Teach the impact rings with a spaced opening pair. The second
+        // attack and all later Colossi use the full barrage.
+        this.openingPair = !!game.run.pressure && game.wave===2 && !this.hasFired;
+        this.hasFired=true;
+        this.salvoShots = this.openingPair ? 2 : 3;
+        this.salvoCd = this.openingPair ? .52 : .25;
         this.atkCd = 5.4;
         this.flash = 0.16;
         if (game.audio.colossusSalvoWarn) game.audio.colossusSalvoWarn();
@@ -424,18 +436,20 @@ export class Enemy {
         this.y += ny * this.speed * freezeMult * dt;
       }
     } else if (this.kind === 'shooter') {
-      if (d > this.def.ranged) {
+      const range=across ? Math.hypot(sq.x-this.x,sq.y-this.y) : d;
+      if (range > this.def.ranged) {
         this.x += nx * this.speed * freezeMult * dt;
         this.y += ny * this.speed * freezeMult * dt;
       } else {
         this.x += Math.sin(game.time * 2.2 + this.phase) * 32 * freezeMult * dt;
         if (this.atkCd <= 0) {
           this.atkCd = 1.9 / Math.max(0.4, freezeMult);
-          game.spawnEnemyBullet(this.x, this.y, nx * 270, ny * 270, this.dmg, [0.75, 0.35, 1.0], 7, 0.005, 'Shooter bullets');
+          const vx=across?(sq.x-this.x)/range:nx, vy=across?(sq.y-this.y)/range:ny;
+          game.spawnEnemyBullet(this.x, this.y, vx * 270, vy * 270, this.dmg, [0.75, 0.35, 1.0], 7, 0.005, 'Shooter bullets');
         }
       }
     } else if (this.kind === 'sniper') {
-      if (d > this.def.sniperRange) {
+      if ((across?Math.hypot(sq.x-this.x,sq.y-this.y):d) > this.def.sniperRange) {
         this.x += nx * this.speed * freezeMult * dt;
         this.y += ny * this.speed * freezeMult * dt;
       } else if (this.atkCd <= 0) {
@@ -443,15 +457,16 @@ export class Enemy {
         game.addBeamHazard(this.x, this.y, sq.x + nx * 160, sq.y + ny * 160, 0.85, this.dmg * 1.45);
       }
     } else if (this.kind === 'summoner') {
-      if (d > 260) {
+      if ((across?Math.hypot(sq.x-this.x,sq.y-this.y):d) > 260) {
         this.x += nx * this.speed * freezeMult * dt;
         this.y += ny * this.speed * freezeMult * dt;
       }
       this.summonCd -= dt * freezeMult;
-      if (this.summonCd <= 0 && game.enemies.length < 180) {
+      if (this.summonCd <= 0 && game.enemies.length < 180 && !(game.run.rearguard>=8)) {
         this.summonCd = 4.2;
         for (let k = -1; k <= 1; k += 2) {
           const m = new Enemy('zombie', clamp(this.x + k * 28, 30, W - 30), this.y + 12, game.diff, game.run.enemyRandom);
+          if (game.run.split) m.x=clampEnemyX(game,this,m.x);
           m.maxHp *= 0.65;
           m.hp = m.maxHp;
           game.enemies.push(m);
@@ -467,13 +482,12 @@ export class Enemy {
       this.y += ny * this.speed * freezeMult * dt;
     }
 
-    // Keep enemies on the Left Combat Deck north of the canyon gap; below DIVIDER_Y_MAX they spill across
-    const maxX = this.y <= DIVIDER_Y_MAX ? DIVIDER_X - DIVIDER_HALF_W - this.radius : W - 22;
-    this.x = clamp(this.x, 22, maxX);
+    this.x = clampEnemyX(game,this,this.x);
+    if(game.run.split)breach(game,this);
 
     // Contact attack against squad
     const hitR = this.radius + 24;
-    if (d < hitR && this.atkCd <= 0) {
+    if (d < hitR && this.atkCd <= 0 && dist2(this.x,this.y,sq.x,sq.y)<hitR*hitR) {
       this.atkCd = 0.68;
       const brute = this.kind === 'brute';
       sq.takeDamage(this.dmg, brute, game, brute ? 0.03 : 0.005, brute ? 'Brute charge' : 'Melee swarm');
@@ -553,7 +567,10 @@ export class Boss {
     const minSeconds = this.mega ? 18 : Math.min(10, 5.5 + num * 1.1);
     const maxSeconds = this.finale ? 62 : this.mega ? 49 : 34;
     const budget = 3000 * game.diff.hp * (this.mega ? 1.75 : 1);
-    this.maxHp = clamp(budget, realDps * minSeconds, realDps * maxSeconds) * hpMult;
+    const tier = this.finale ? 2 : this.mega ? 1.65 : 1;
+    this.maxHp = game.diff.bossFloor
+      ? clamp(budget, game.diff.bossFloor*tier, game.diff.bossCeiling*tier) * hpMult
+      : clamp(budget, realDps * minSeconds, realDps * maxSeconds) * hpMult;
     this.hp = this.maxHp;
     this.isolated = 0;
     this.exposed = false;
@@ -967,7 +984,8 @@ class GateSlot {
   getMag(game) {
     const rarMult = RARITIES[clamp(this.rar, 0, RARITIES.length - 1)].mult;
     // Smooth logarithmic wave scaling so gates stay rewarding without overflowing at Wave 200+
-    const waveMult = 1 + Math.log2(1 + this.wave * 0.35) * 0.55;
+    const scaling = Math.log2(1 + this.wave * .35);
+    const waveMult = game.run?.pressure ? .85 + scaling*.26 : 1 + scaling*.55;
     const evoMult = 1 + this.tier * 0.28;
     return rarMult * waveMult * evoMult * game.stats.gatePower;
   }
@@ -1030,8 +1048,8 @@ class GateSlot {
 export class GatePair {
   constructor(wave, game, minRar = 0, startY = -210, excludeIds = [], forceWeapon = null, preferredWeaponId = null) {
     this.y = startY;
-    this.x1 = 398;
-    this.x2 = W - 24;
+    this.x1 = game.run?.split ? TWIN.centre.min+4 : 398;
+    this.x2 = game.run?.split ? TWIN.centre.max-4 : W - 24;
     this.cx = (this.x1 + this.x2) * 0.5;
     this.done = false;
     let def = null;
@@ -1042,12 +1060,19 @@ export class GatePair {
       const pool = GATE_TYPES.filter((t) => {
         if (t.minWave && wave < t.minWave) return false;
         if (excludeIds.includes(t.id)) return false;
+        if (game.run?.mode === 'horde' && ((t.id === 'armor' && game.stats.armor >= 30) ||
+            (t.id === 'speed' && game.stats.moveSpeed >= 2.6) || (t.id === 'triple' && game.stats.multi >= MAX_MULTI))) return false;
         if (forceWeapon === true && !t.weapon) return false;
         if (forceWeapon === false && t.weapon) return false;
         return true;
       });
       const chosenPool = pool.length ? pool : GATE_TYPES;
       def = weightedPick(chosenPool, (t) => t.w, game.run?.gateRng);
+      // No armoured targets in the opening swarm. Keep an intentional
+      // Spectre loadout, but don't teach new pilots to swap into its counter.
+      if (game.run?.mode==='horde' && wave===1 && def.weapon==='sniper') {
+        def = chosenPool.find(t=>t.weapon===game.weaponId) || def;
+      }
     }
     const rar = rollRarity(wave, minRar, game.stats.luck, game.run?.gateRng);
     const req = Math.max(520, game._buildDps() * 4 * 3.2);
@@ -1062,9 +1087,9 @@ export class GatePair {
     this.y += 68 * dt;
     if (this.slot.flash > 0) this.slot.flash = Math.max(0, this.slot.flash - dt);
 
-    // Collect upgrade/weapon only if squad enters the right-side gate
+    // A gate is only collected in the conveyor lane.
     if (!this.slot.claimed && this.y >= game.squad.y - 24 && this.y <= game.squad.y + 38) {
-      if (game.squad.x >= DIVIDER_X) {
+      if (onBelt(game,game.squad.x)) {
         this.slot.claimLabel = this.slot.getLabel(game);
         this.slot.apply(game);
         this.done = true;
@@ -1072,7 +1097,7 @@ export class GatePair {
       }
     }
 
-    // Expire cleanly if player skipped it by staying on the left combat lane
+    // Let a skipped gate roll off the deck.
     if (this.y > VIEW_H + 60) {
       this.done = true;
     }
@@ -1093,7 +1118,7 @@ export class GatePair {
     const postCol = rar.darkCore ? [0.92, 0.96, 1.0] : rar.glowEffect ? aura : [0.72, 0.78, 0.84];
     const postEm = rar.glowEffect ? 1.45 : 0.25;
 
-    // Right-side metallic gate posts + translucent glowing energy curtain
+    // Metallic gate posts + translucent glowing energy curtain
     renderer.pushMesh('gate_post', this.x1, this.y, 0, 12, 84, 12, 0, postCol[0], postCol[1], postCol[2], a, postEm);
     renderer.pushMesh('gate_post', this.x2, this.y, 0, 12, 84, 12, 0, postCol[0], postCol[1], postCol[2], a, postEm);
 

@@ -181,7 +181,7 @@ export function deckMaterial(belt, anisotropy, uniforms) {
     shader.fragmentShader = `
       varying vec3 vWorld;
       uniform vec3 uArc, uRift;
-      uniform float uTime, uFlare;
+      uniform float uTime, uFlare, uSplit, uBank;
       uniform vec4 uBurst;
       uniform vec3 uHit;
     ` + shader.fragmentShader.replace('#include <emissivemap_fragment>', `
@@ -189,7 +189,7 @@ export function deckMaterial(belt, anisotropy, uniforms) {
       vec2 p = vWorld.xz + normal.xy * 16.;
       float glints = max(0.,1.04-roughnessFactor);
       glints *= glints;
-      float x = abs(p.x + 140.);
+      float x = uSplit>.5 ? abs(abs(p.x)-211.) : abs(p.x + 140.);
       float width = 36. + (p.y + 1120.)*.068;
       float light = exp(-x / width) * exp(-abs(p.y + 885.)*.0023);
       float rim = exp(-max(0.,325. - abs(p.x))*.043);
@@ -198,6 +198,23 @@ export function deckMaterial(belt, anisotropy, uniforms) {
         uRift * light * (.65 + uFlare)
         + uArc * rim * .8
         + uHit * blink*blink*uBurst.w);
+      if(uSplit>.5) {
+        // Keep selection on the steel itself. Running lights flow away
+        // from the squad towards the rift on the currently targeted bank.
+        float bank=abs(vWorld.x)<88.?0.:sign(vWorld.x);
+        float lit=1.-step(.5,abs(bank-uBank));
+        float pulse=smoothstep(.5,.92,cos(vWorld.z*.042+uTime*5.));
+        float edge=min(abs(abs(vWorld.x)-114.),abs(abs(vWorld.x)-301.));
+        float rail=1.-smoothstep(2.,5.,edge);
+        float band=1.-smoothstep(3.,7.,abs(vWorld.z-520.));
+        float chevron=1.-smoothstep(1.,5.,abs(vWorld.z-501.+abs(abs(vWorld.x)-211.)*.32));
+        float dash=1.-smoothstep(.84,1.,abs(sin(vWorld.x*.14)));
+        vec3 tint=mix(vec3(1.,.32,.046),vec3(.065,1.22,1.59),lit);
+        float combat=step(.5,abs(bank));
+        totalEmissiveRadiance += combat*tint*(rail*(.22+lit*(.28+1.35*pulse))
+          +band*dash*.86 + chevron*lit*(1.-step(62.,abs(abs(vWorld.x)-211.)))*1.46);
+        totalEmissiveRadiance += lit*vec3(.03,.22,.29)*glints;
+      }
       ${belt ? `
         float emit = smoothstep(.22,.46,diffuseColor.g - diffuseColor.r);
         totalEmissiveRadiance += uArc * emit * (.36+.18*cos(vWorld.z*.01-uTime*3.));

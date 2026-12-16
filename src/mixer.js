@@ -1,7 +1,7 @@
 import { banks, rate } from '../assets/audio/cues.js';
 
-// Fetch the three banks concurrently, before the first gesture. AudioBuffer
-// creation happens as soon as both a bank and an unlocked context exist.
+// Prepare samples as the three downloads arrive. Newer browsers can make
+// AudioBuffers before the gesture, without opening a playback device.
 const cache = new Map();
 function fetchBank(id) {
   if (cache.has(id)) return cache.get(id);
@@ -10,13 +10,28 @@ function fetchBank(id) {
     if (!response.ok) throw Error('Audio download failed (' + response.status + ')');
     const bytes = await response.arrayBuffer();
     if (bytes.byteLength !== 44 + banks[id].length * 2) throw Error('Incomplete ' + id + ' sound bank');
-    return new Int16Array(bytes, 44);
+    return { pcm: new Int16Array(bytes, 44) };
   }).catch(error => {
     cache.delete(id);
     throw error;
   });
   cache.set(id, request);
   return request;
+}
+
+function decode(id, pcm, ctx) {
+  const samples = new Map();
+  for (const [name, cuts] of Object.entries(banks[id].cues)) {
+    const clips = cuts.map(([start, length]) => {
+      const buffer = ctx ? ctx.createBuffer(1, length, rate)
+        : new AudioBuffer({ numberOfChannels: 1, length, sampleRate: rate });
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < length; i++) channel[i] = pcm[start + i] / 32768;
+      return buffer;
+    });
+    samples.set(name, clips);
+  }
+  return samples;
 }
 
 // Timing and variation must never advance the encounter RNG.
@@ -56,16 +71,20 @@ function room(ctx, input, output) {
   const random = generator(130971);
   const length = Math.round(.68 * ctx.sampleRate);
   const ir = ctx.createBuffer(2, length, ctx.sampleRate);
+  const darken = Math.exp(-8 / ctx.sampleRate), damp = Math.exp(-9.6 / ctx.sampleRate);
+  const start = Math.ceil(.029 * ctx.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
     const data = ir.getChannelData(ch);
     let lo = 0, mid = 0;
-    for (let i = 0; i < length; i++) {
+    let air = .48 * darken ** start, level = .029 * damp ** start;
+    for (let i = start; i < length; i++) {
       const t = i / ctx.sampleRate;
-      if (t < .029) continue;
       const white = random() * 2 - 1;
-      mid += (white - mid) * (.085 + .48 * Math.exp(-t * 8));
+      mid += (white - mid) * (.085 + air);
       lo += (mid - lo) * .044;
-      data[i] = (mid - lo * .82) * Math.exp(-t * 9.6) * .029 * Math.min(1, (t - .029) * 45);
+      data[i] = (mid - lo * .82) * level * Math.min(1, (t - .029) * 45);
+      air *= darken;
+      level *= damp;
     }
     const taps = ch ? [[.013, .37], [.029, .26], [.052, -.15], [.089, .12]]
       : [[.009, .34], [.023, .21], [.047, .17], [.078, -.1]];
@@ -73,6 +92,37 @@ function room(ctx, input, output) {
       const at = Math.round(t * ctx.sampleRate);
       data[at] += .65 * level;
       data[at + 1] += .35 * level;
+    }
+  }
+  const verb = ctx.createConvolver();
+  verb.normalize = false;
+  verb.buffer = ir;
+  input.connect(verb).connect(output);
+}
+
+// A separate, dark stereo hall for the organ, vocals and tuned percussion.
+// One shared impulse keeps the cost independent of polyphony. Late energy is
+// band-limited and fades faster in the treble to keep the alert range clear.
+function hall(ctx, input, output) {
+  const random = generator(5317);
+  const rate = ctx.sampleRate;
+  const ir = ctx.createBuffer(2, Math.round(rate * 1.83), rate);
+  const darken = Math.exp(-4 / rate), damp = Math.exp(-3.58 / rate);
+  const start = Math.ceil(.029 * rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = ir.getChannelData(ch);
+    let hi = 0, lo = 0, air = .48, level = .035;
+    for (let i = start; i < data.length; i++) {
+      const t = i / rate - .029;
+      const noise = random() * 2 - 1;
+      hi += (noise - hi) * (.12 + air);
+      lo += (hi - lo) * .039;
+      data[i] = (hi - lo) * level * Math.min(1, t * 24);
+      air *= darken;
+      level *= damp;
+    }
+    for (const [time, intensity] of [[.033, .23], [.047, -.19], [.071, .146], [.097, .12]]) {
+      data[Math.round(rate * (time + random() * .014))] += intensity;
     }
   }
   const verb = ctx.createConvolver();
@@ -126,17 +176,20 @@ export class Mixer {
   }
 
   install() {
-    if (!this.ctx) return;
-    for (const [id, pcm] of this.pending) {
-      for (const [name, cuts] of Object.entries(banks[id].cues)) {
-        const clips = cuts.map(([start, length]) => {
-          const b = this.ctx.createBuffer(1, length, rate);
-          const channel = b.getChannelData(0);
-          for (let i = 0; i < length; i++) channel[i] = pcm[start + i] / 32768;
-          return b;
-        });
-        this.samples.set(name, clips);
+    if (!this.ctx && typeof AudioBuffer !== 'function') return;
+    for (const [id, bank] of this.pending) {
+      if (!bank.samples) {
+        try {
+          bank.samples = decode(id, bank.pcm, this.ctx);
+          // The cache retains just the decoded sounds, not the downloads too.
+          bank.pcm = null;
+        } catch (error) {
+          if (this.ctx) throw error;
+          // Older WebKit exposes AudioBuffer but requires createBuffer().
+          return;
+        }
       }
+      for (const [name, clips] of bank.samples) this.samples.set(name, clips);
       this.pending.delete(id);
     }
   }
@@ -202,7 +255,13 @@ export class Mixer {
     this.warningSpace.type='peaking';
     this.warningSpace.frequency.value=948;
     this.warningSpace.Q.value=.78;
-    this.edge.connect(this.warningSpace).connect(this.playField);
+    // Keep the attack and low end of repeated bursts. A broad, shallow
+    // notch leaves the line of the synth audible under continuous fire.
+    this.scoreSpace = ctx.createBiquadFilter();
+    this.scoreSpace.type = 'peaking';
+    this.scoreSpace.frequency.value = 1210;
+    this.scoreSpace.Q.value = .63;
+    this.edge.connect(this.scoreSpace).connect(this.warningSpace).connect(this.playField);
     this.channel = {
       weapon: bus(ctx, this.edge),
       danger: bus(ctx, this.playField),
@@ -219,23 +278,64 @@ export class Mixer {
     this.scoreFilter.type = 'lowpass';
     this.scoreFilter.frequency.value = 14500;
     this.scoreFilter.Q.value = -5;
-    this.scoreFilter.connect(this.musicDuck);
-    this.channel.music = bus(ctx, this.scoreFilter);
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 1320;
+    presence.Q.value = .69;
+    presence.gain.value = 1.87;
+    this.scoreFilter.connect(presence).connect(this.musicDuck);
+    this.channel.music = bus(ctx, this.scoreFilter, 1.18);
+    this.pumpBus = bus(ctx, this.channel.music);
+    this.hall = bus(ctx);
+    hall(ctx, this.hall, bus(ctx, this.pumpBus, .48));
     this.echo = bus(ctx);
-    for (const [stereo, time] of [[-.78, .177], [.78, .344]]) {
+    this.echoReturn = bus(ctx, this.pumpBus);
+    this.taps = [];
+    for (const [stereo, beats] of [[-.84, .75], [.84, 1.5]]) {
       const delay = ctx.createDelay(1);
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.value = 3200;
       filter.Q.value = -3;
-      delay.delayTime.value = time;
+      this.taps.push({ delay, beats });
+      delay.delayTime.value = beats * 60 / 126;
       this.echo.connect(delay).connect(filter);
-      filter.connect(bus(ctx, delay, .24));
+      filter.connect(bus(ctx, delay, .18));
       const side = ctx.createStereoPanner();
       side.pan.value = stereo;
-      filter.connect(side).connect(bus(ctx, this.scoreFilter, stereo < 0 ? .24 : .17));
+      filter.connect(side).connect(bus(ctx, this.echoReturn, stereo < 0 ? .32 : .21));
     }
     this.applyLevels();
+  }
+
+  syncEcho(bpm, at) {
+    if (this.echoTempo === bpm) return;
+    // Fade the old repeats across the transition. Sliding a live delay's
+    // time with the tempo would bend the pitch of the previous melody.
+    const start = Math.max(this.now, at);
+    if (this.echoTempo) {
+      const level = this.echoReturn.gain;
+      level.cancelScheduledValues(this.now);
+      level.setTargetAtTime(0, Math.max(this.now, start - .025), .004);
+      level.setTargetAtTime(1, start + 23 / bpm, .093);
+    }
+    for (const { delay, beats } of this.taps) {
+      delay.delayTime.cancelScheduledValues(this.now);
+      delay.delayTime.setValueAtTime(beats * 60 / bpm, start);
+    }
+    this.echoTempo = bpm;
+  }
+
+  // The kick keys the tonal instruments and both returns, never the drums,
+  // gameplay or warning buses. The release scales with the track's tempo.
+  pump(at, beat, floor) {
+    const level = this.pumpBus.gain;
+    level.cancelScheduledValues(at);
+    level.setValueAtTime(1, at);
+    level.linearRampToValueAtTime(floor, at + .005);
+    level.linearRampToValueAtTime(floor + .08, at + beat * .14);
+    level.linearRampToValueAtTime(.9, at + beat * .44);
+    level.linearRampToValueAtTime(1, at + beat * .69);
   }
 
   setMix(options) {
@@ -271,7 +371,7 @@ export class Mixer {
   applyLevels() {
     if (!this.ctx) return;
     const { master, weapons, effects, score, smallSpeakers } = this.mix;
-    const t = this.now, music = this.scene === 'playing' || this.scene === 'draft';
+    const t = this.now, music = this.scene === 'playing' || this.scene === 'draft' || this.previewIndex >= 0;
     glide(this.output.gain, this.active ? (master / 100) ** 1.35 : 0, t, .02);
     glide(this.lowCut.frequency, smallSpeakers ? 112 : 32, t);
     glide(this.body.gain, smallSpeakers ? 2.3 : 0, t);
@@ -313,7 +413,7 @@ export class Mixer {
   // tracked on the audio clock, even if a slow frame delays onended callbacks.
   voice(name, volume, {
     group = 'world', pitch = 1, pan = 0, jitter = 0, delay = 0, at = this.now,
-    loop = false, offset = 0, duration = 0, send = false,
+    loop = false, offset = 0, duration = 0, send = false, pulse = false,
   } = {}) {
     if (!this.active || (this.solo && group!=='weapon') ||
         (group === 'music' && (!this.musicOn || !this.mix.score))) return;
@@ -336,14 +436,15 @@ export class Mixer {
     source.playbackRate.value = speed;
     const amp = bus(ctx, null, volume * (1 - jitter * this.random()));
     source.connect(amp);
-    const out = this.channel[group];
+    const out = pulse ? this.pumpBus : this.channel[group];
     let panner;
     if (pan || loop) {
       panner = ctx.createStereoPanner();
       panner.pan.value = clamp(pan, -1, 1);
       amp.connect(panner).connect(out);
     } else amp.connect(out);
-    if (send) amp.connect(this.echo);
+    if (send === 'hall') amp.connect(this.hall);
+    else if (send) amp.connect(this.echo);
     const length = loop ? Infinity : (clip.duration - offset) / speed;
     const end = start + (duration ? Math.min(length, duration) : length);
     const voice = { source, amp, panner, start, end, name };

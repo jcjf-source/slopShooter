@@ -1,3 +1,5 @@
+import { threatLabel } from './pressure.js';
+import { frontReadout, LEAK_LIMIT, FRONT_MEDALS } from './lanes.js';
 import { SECTORS, routeProgress } from './routes.js';
 import { activeMod } from './mods.js';
 import { meterState } from './arsenal.js';
@@ -148,6 +150,15 @@ class UIController {
         <div>Try any weapon. Practice has no rewards and leaves your career untouched.</div>`;
     } else {
       this.el('pauseObjective').insertAdjacentHTML('beforeend',`<div>${handling}</div>`);
+    }
+    if(r.pressure){
+      const p=r.pressure;
+      this.el('pauseObjective').insertAdjacentHTML('beforeend',
+        `<div><b>Threat ${threatLabel(p)}</b> · Next review on wave ${p.next}. ${p.rank===5?'A clean streak adds up to three extra armour levels (+).':'Low losses and rapid growth bring tougher enemies.'} Heavy losses ease the pressure.</div>`);
+    }
+    if(r.split) {
+      this.el('pauseObjective').insertAdjacentHTML('beforeend',
+        `<div><b>Twin rifts</b> · Tap a lane or use J / K / L to move. Charge gates in the centre.${g.range?'':' Keep each side below '+LEAK_LIMIT+' crossings for +'+FRONT_MEDALS+' medals per side.'}</div>`);
     }
     if(r.route){
       const c=r.route, sector=SECTORS[c.world];
@@ -407,6 +418,7 @@ class UIController {
       <span>Horde kills</span><b>${fmtNum(g.kills)}</b>
       <span>Best combo</span><b>${fmtNum(r.combo)}</b>
       ${r.routesWon?`<span>Sector objectives</span><b>${r.routesWon} · +${fmtNum(r.routeMedals)}${ICON_MEDAL}</b>`:''}
+      ${r.frontMedals?`<span>Fronts held</span><b>${r.frontMedals/FRONT_MEDALS} · +${fmtNum(r.frontMedals)}${ICON_MEDAL}</b>`:''}
       ${r.intercepts?`<span>Flanks cleared</span><b>${r.intercepts} · +${r.intercepts*2} MK</b>`:''}
       <span>Bosses defeated</span><b>${g.bossKills}</b>
       ${loss&&!r.won?`<span>Most losses</span><b class="danger">${loss.src} · ${loss.pct}%</b>`:''}
@@ -417,7 +429,7 @@ class UIController {
     const tip=this.el('overTeaser');
     tip.className='overTeaser';
     tip.textContent=extra ? `Includes ${fmtNum(extra)} bonus medals for mastery and new stars.${r.coreReward?' +1 core for all three stars.':''}` :
-      !r.gates ? 'Collect a gate on the right for a lasting upgrade.' :
+      !r.gates ? (r.split?'Collect a gate in the centre for a lasting upgrade.':'Collect a gate on the right for a lasting upgrade.') :
       !r.drives ? 'Use Overdrive at full charge to clear enemy fire.' :
       !r.links ? 'Hold the glowing relay for a bonus before it expires.' :
       ready.length ? 'Visit the Armoury to strengthen your next Horde run.' : KIT_MAP[r.kit].desc;
@@ -456,6 +468,32 @@ class UIController {
     this.setText('hCoins',fmtNum(g.coins));
     this.setText('hScore',fmtNum(g.score));
     this.setText('hLevel','LV '+g.level);
+    const pressure=r.pressure;
+    const threat=this.el('hAdapt');
+    threat.classList.toggle('hidden',!pressure);
+    if(pressure) {
+      this.setText('hAdapt','Threat '+threatLabel(pressure));
+      threat.classList.toggle('high',pressure.rank>=3);
+    }
+    const front=r.split?frontReadout(g):null;
+    const line=this.el('frontLine');
+    line.classList.toggle('hidden',!front);
+    if(front){
+      this.setText('frontLeft',front.left);
+      this.setText('frontRight',front.right);
+      line.dataset.focus=front.id;
+      for(const button of line.children) {
+        button.classList.toggle('enRoute',r.goTo===button.dataset.lane);
+        button.setAttribute('aria-pressed',String(button.dataset.lane===front.id));
+      }
+      line.dataset.warn=front.danger?front.side:'';
+      for(let side=0;side<2;side++){
+        const cell=this.el(side?'frontR':'frontL');
+        const held=Math.max(0,LEAK_LIMIT-(r.fronts?.leaks[side]||0));
+        cell.classList.toggle('lost',!held);
+        cell.lastElementChild.style.transform='scaleX('+held/LEAK_LIMIT+')';
+      }
+    }
     const xp=clamp(g.xp/Math.max(1,g.xpNext),0,1);
     this.el('hXp').style.transform='scaleX('+xp+')';
     const early=g.wave===1&&g.save.runs<=3&&!m;
@@ -463,7 +501,12 @@ class UIController {
     const note= g.phase==='intermission'?'Wave clear  /  '+fmtNum(g.kills)+' kills':
       r.flank?.stage==='warning'?'Clear marked enemies in 4s · +2 MK':
       r.flank?.stage==='active'?'Flank ×'+r.flank.left+' · '+r.flank.t.toFixed(1)+'s · +2 MK':
+      front?.note ? front.note :
+      (pressure?.changed||pressure?.extraChange) && r.waveTime<4.2 && r.waveTime>1.25 ?
+        ((pressure.changed||pressure.extraChange)>0?'Horde adapting · Threat ':'Horde easing · Threat ')+threatLabel(pressure) :
       touch && !g.autoAim && r.time<7?'Left stick moves · Right stick aims':
+      pressure && g.wave===2 && g.save.runs<=3 && g.hazards.some(h=>h.src==='Colossus missiles') ?
+        (touch?'Dash':'Space')+' to dodge · Leave the red rings' :
       early&&r.time>1.8&&r.time<6?(touch?'Drag to move':'WASD or arrows to move')+' · Auto-fire':
       early&&r.time>=6&&r.time<=9&&r.link?.t>0?'Hold the ring to earn a free perk':
       early&&r.time>9&&r.time<15&&!r.gates?'Cross right to power up at a gate':
@@ -475,7 +518,7 @@ class UIController {
         (touch?'Tap Overdrive':'Press E')+' to clear incoming fire':
       m?`${GOALS[m.goal]}  ${fmtNum(r[m.goal])}/${m.count}  ·  ${clockText(r.time)} / ${clockText(m.par)}`:
       r.route && (r.waveTime<6||g.phase==='checkpoint') ? routeProgress(r)+' · Wave '+r.route.end :
-      left>0 && left<15 ? 'Sweep left  /  '+left+' remaining' : '';
+      left>0 && left<15 ? (front?'Sweep the bridge':'Sweep left')+'  /  '+left+' remaining' : '';
     this.setText('fieldNote',note);
 
     // Combo indicator
@@ -678,7 +721,13 @@ async function startGame() {
     renderer.resize(renderer.cssWidth,renderer.cssHeight,true);
     applyResize();
   });
+  const moveTo=lane=>{
+    if(game.state!=='playing'||!game.run.split)return;
+    game.run.goTo=lane;
+    input.touch.active=false;
+  };
   const bindings={
+    KeyJ:()=>moveTo('left'),KeyK:()=>moveTo('centre'),KeyL:()=>moveTo('right'),
     Space:()=>game.triggerDash(input.axis()),KeyE:()=>game.triggerOverdrive(),KeyF:()=>game.recruit(),
     KeyQ:()=>game.swapWeapon(),KeyG:toggleDraft,KeyT:()=>ui.hangar.toggle('autoAim'),KeyR:()=>ui.hangar.toggle('autoRecruit'),
   };
@@ -794,7 +843,8 @@ async function startGame() {
   };
   $('btnMute').onclick=$('menuSound').onclick=()=>ui.hangar.toggle('muted');
   $('btnMusic').onclick=()=>ui.hangar.toggle('music');
-  for(const [id,action] of [['btnRecruit','KeyF'],['btnSwap','KeyQ'],['btnAutoRecruit','KeyR'],['btnDash','Space'],
+  for(const [id,action] of [['frontL','KeyJ'],['frontC','KeyK'],['frontR','KeyL'],
+    ['btnRecruit','KeyF'],['btnSwap','KeyQ'],['btnAutoRecruit','KeyR'],['btnDash','Space'],
     ['btnOverdrive','KeyE'],['btnAutoAim','KeyT'],['btnAutoDraft','KeyG']]){
     // A second finger while dragging does not reliably produce a click.
     // Register on contact so a short counter window survives a held joystick.

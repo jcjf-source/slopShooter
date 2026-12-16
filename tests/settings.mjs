@@ -13,6 +13,10 @@ localStorage.setItem('slopDisplay','{');
 assert.deepEqual(readDisplay(),defaults);
 localStorage.setItem('slopDisplay',JSON.stringify({quality:'unknown',reduced:'false',music:false,score:-7,master:116,numbers:1,weapons:'99',legacy:'unused'}));
 assert.deepEqual(readDisplay(),{...defaults,score:0,master:100,music:false});
+for(const [pin,saved] of [[0,0],[6,6],[-1,null],[7,null],['4',null],[null,null]]) {
+  localStorage.setItem('slopDisplay',JSON.stringify({scoreTrack:pin}));
+  assert.equal(readDisplay().scoreTrack,saved);
+}
 for(const mobile of [false,true]){
   globalThis.matchMedia=()=>({matches:mobile});
   const b=new RenderBudget();

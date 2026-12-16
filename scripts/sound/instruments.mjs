@@ -1,106 +1,166 @@
 import { Patch, sin, turn, hz } from './patch.mjs';
+import { analogue, lowpass, choir, organ } from './synth.mjs';
+import { drums } from './drums.mjs';
 
-const harmonics = [[2, .41], [3, .23], [4, .18], [5, .14], [6, .08], [7, .053]];
+// Bass samples are rooted at A1. A single sub oscillator stays phase-stable
+// under the detuned upper voices. The even partials carry bass onto phones.
+function bass(mode) {
+  const rolling = mode === 'motor', grit = mode === 'grind';
+  const length = rolling ? .94 : grit ? .54 : .41;
+  const f = hz(33);
+  const osc = analogue(grit ? [-16, -4, 9, 17] : [-5, 4], rolling ? .36 : .64);
+  const detune = analogue([-9, 12], .88);
+  const filter = lowpass(grit ? 1.74 : 1.12);
+  return new Patch(length).layer(0, length, 1, t => {
+    const attack = Math.exp(-t * (rolling ? 16 : 32));
+    const q = f * (1 + attack * (grit ? .13 : .024));
+    const p = turn * f * t;
+    const tone = osc(q * 2, .34 + .102 * sin(t * 9)) + .44 * detune(q * 4);
+    const bite = grit ? 880 + 2110 * attack + 509 * sin(t * 31)
+      : rolling ? 420 + 1350 * attack + 147 * sin(t * 13) : 280 + 2540 * attack;
+    const rasp = filter(Math.tanh(tone * (grit ? 2.8 : 1.28)), bite);
+    const body = .82 * sin(p) + .265 * sin(2 * p) + .127 * sin(3 * p + .36);
+    return (body + rasp * (grit ? .94 : .66)) * Math.exp(-t * (rolling ? 1.1 : grit ? 3.2 : 5.6));
+  }, .0034, .084);
+}
 
-// Short resampled instruments allow tempo, arrangement and orchestration
-// to change independently without a streaming decoder or a download per song.
+function acid(accent) {
+  const osc = analogue([0], .22);
+  const a = lowpass(accent ? 5.7 : 4.2), b = lowpass(.76);
+  return new Patch(.489).layer(0, .489, .76, t => {
+    const env = Math.exp(-t * (accent ? 10 : 16));
+    const cutoff = (accent ? 2430 : 1140) * env + 193;
+    const saw = osc(hz(45) * (1 - .053 * Math.exp(-t * 126)));
+    const v = Math.tanh(1.5 * a(saw, cutoff));
+    return b(v + saw * .16, cutoff * 1.19) * Math.exp(-t * 4.5);
+  }, .002, .09);
+}
+
+function brass() {
+  const low = analogue([-7, 0, 6], .13);
+  const high = analogue([-11, -4, 4, 13]);
+  const growl = lowpass(1.53);
+  return new Patch(1.46)
+    .layer(0, 1.46, .8, t => {
+      const f = hz(38) * (1 - .104 * Math.exp(-t * 23) + .003 * sin(t * 25));
+      const v = low(f) + .66 * high(f * 2);
+      const power = (1 - Math.exp(-t * 24)) * Math.exp(-t * 3.2);
+      const filter = growl(Math.tanh(v * 1.57), 440 + 3170 * power);
+      return (filter + sin(turn * hz(38) * t) * .313) * Math.exp(-t * 1.77);
+    }, .054, .446)
+    .noise(.01, .91, .28, 1640, 295, { q: 1.26, motion: .22, rate: 5, attack: .05 })
+    .reflections([[.019, .162], [.048, -.13], [.093, .104], [.156, .089]]);
+}
+
+function strings() {
+  const saw = analogue([-21, -9, -5, 0, 5, 13, 18], .24);
+  const air = analogue([-18, -6, 7, 15]);
+  const tone = lowpass(.79);
+  return new Patch(2.62)
+    .layer(0, 2.62, .83, t => {
+      const f = hz(62) * (1 + .002 * sin(4.1 * t));
+      const v = saw(f, .37 + .11 * sin(6 * t)) + .27 * air(f * 2);
+      return tone(v, 1180 + 550 * sin(t * 3.7) + 181 * sin(t * 10));
+    }, .216, .44)
+    .noise(.031, 2.51, .112, 3150, 1280, { q: 1.52, attack: .257, decay: 2.5, motion: .39, rate: .83, release: .73 })
+    .reflections([[.012, .37], [.027, -.19], [.052, .16], [.116, .09]]);
+}
+
+function lead() {
+  const saw = analogue([-12, -6, 0, 4, 13], .29);
+  const edge = analogue([-3, 5], .85);
+  const tone = lowpass(1.04);
+  return new Patch(1.65)
+    .layer(0, 1.65, .74, t => {
+      const slide = .052 * Math.exp(-t * 78);
+      const f = hz(69) * (1 - slide + .006 * sin(34 * t) * Math.min(1, t * 3));
+      const v = saw(f, .28 + .19 * sin(t * 6)) + .38 * edge(f * .5);
+      const layer = tone(v, 1540 + 2240 * Math.exp(-t * 10) + 337 * sin(13 * t));
+      return Math.tanh(layer * 1.4) * Math.exp(-.78 * t);
+    }, .023, .28)
+    .reflections([[.017, -.25], [.031, .17], [.069, .116]]);
+}
+
+// A second lead for the opening theme. The lower saw and its bright octave
+// are printed together, so the octave still speaks over rapid fire even on
+// phones where the bass and the detuned low voices nearly disappear.
+function razor() {
+  const main = analogue([-11, -5, -2, 2, 7, 12], .27);
+  const upper = analogue([-17, -5, 4, 14], .39);
+  const tone = lowpass(1.31);
+  return new Patch(1.36)
+    .layer(0, 1.36, .73, t => {
+      const pitch = 1 - .032 * Math.exp(-t * 113) + .005 * sin(31 * t) * Math.min(1, t * 5);
+      const f = hz(62) * pitch;
+      const body = main(f, .44 + .16 * sin(6.7 * t));
+      const bite = upper(f * 2, .28 + .15 * sin(13 * t));
+      const input = body + (.66 + .25 * Math.exp(-t * 9)) * bite;
+      const cutoff = 2760 + 3240 * Math.exp(-t * 15) + 415 * sin(t * 21);
+      return tone(Math.tanh(input * 1.73), cutoff) * Math.exp(-.79 * t);
+    }, .009, .24)
+    .reflections([[.014, .21], [.028, -.147], [.053, .126]], 4700);
+}
+
+function pluck(stab) {
+  const saw = analogue(stab ? [-17, -3, 5, 14] : [-8, 3, 11], stab ? .12 : .71);
+  const filter = lowpass(stab ? 1.61 : 1.28);
+  const f = hz(stab ? 50 : 62);
+  return new Patch(.82).layer(0, .82, .77, t => {
+    const env = Math.exp(-t * (stab ? 11 : 17));
+    const p = turn * f * t;
+    const v = saw(f * (1 - .012 * env), .346 + .1 * env);
+    const fm = sin(p + 2.29 * env * sin(2 * p + .1)) * (stab ? .23 : .71);
+    return (filter(v, 540 + env * (stab ? 4010 : 2950)) + fm) * Math.exp(-t * (stab ? 4.3 : 5.7));
+  }, .004, .17).reflections([[.012, .21], [.034, -.19], [.063, .11]]);
+}
+
+function bell() {
+  const tone = new Patch(2.47);
+  const f = hz(62);
+  for (const [ratio, gain, decay] of [
+    [.502, .38, .72], [1, .67, .67], [1.004, .45, .583], [1.201, .26, .416],
+    [1.502, .33, .46], [2.008, .45, .41], [2.509, .14, .355], [2.941, .33, .34],
+    [3.761, .34, .24], [4.09, .17, .25], [5.27, .23, .16], [7.09, .12, .096],
+  ]) {
+    tone.sweep(0, 2.47, gain, f * ratio, f * ratio, { attack: .003, release: .4, decay });
+  }
+  return tone.noise(0, .046, .48, 5340, 1320)
+    .reflections([[.024, .19], [.066, -.175], [.097, .14], [.159, .13]]);
+}
+
+function crystal() {
+  const chime = new Patch(1.215);
+  for (const [ratio, gain, decay] of [
+    [1, .63, .386], [.994, .34, .319], [2.003, .33, .236], [3.011, .18, .155],
+    [4.007, .26, .104], [5.43, .14, .041], [6.8, .146, .033],
+  ]) {
+    const f = ratio * hz(62);
+    chime.sweep(0, 1.215, gain, f * 1.018, f, { glide: .009, attack: .003, release: .226, decay });
+  }
+  return chime
+    .noise(0, .049, .12, 5780, 1790)
+    .reflections([[.018, .16], [.039, -.11], [.061, .136]], 4890);
+}
+
+// Print one copy of each articulation. The arrangement transposes the samples
+// and clocks their envelopes. No oscillators run during gameplay.
 export function instruments(add) {
-  add('kick', new Patch(.368)
-    .noise(0, .036, .8, 5140, 820, { q: 1.4 })
-    .sweep(0, .094, .35, 830, 112, { glide: .007, grit: 1.67 })
-    .sweep(.001, .353, .94, 207, 47, { glide: .018, partials: [[2, .29], [3, .11]], grit: 2, decay: .082 }),
-    { highpass: 28, drive: 1.46 });
-  add('snare', new Patch(.35)
-    .sweep(0, .174, .85, 322, 178, { glide: .009, partials: [[2, .2], [3.02, .1]] })
-    .sweep(.001, .094, .38, 622, 336, { glide: .005 })
-    .noise(.002, .146, .71, 3820, 1287, { grit: 1.83 })
-    .noise(.013, .264, .62, 6820, 2756, { tremolo: .31, rate: 61, q: 1.04 })
-    .noise(.022, .22, .53, 1410, 770, { q: 1.66 })
-    .reflections([[.016, .27], [.039, .21], [.083, .11]]), { drive: 1.73, highpass: 105 });
-  add('hat', new Patch(.105)
-    .noise(0, .068, .71, 11880, 6620, { q: 1.62, decay: .014 })
-    .noise(0, .094, .49, 7840, 5730, { mode: 'high' })
-    .sweep(0, .041, .16, 6740, 5700, { ratio: .43, fm: 2.6 }),
-    { highpass: 4350 });
-  add('wash', new Patch(1.32)
-    .noise(0, 1.32, .72, 11210, 5240, { q: 1.07, motion: .14, rate: 6.2, tremolo: .17 })
-    .noise(0, 1.16, .48, 5500, 3710, { mode: 'high', q: .81 })
-    .noise(.016, 1.17, .37, 4700, 1360, { q: 1.53, motion: .17, rate: 9 }),
-    { highpass: 2200 });
-  add('tom', new Patch(.489)
-    .sweep(0, .47, .86, 158, 72, { glide: .034, partials: harmonics, grit: 1.54 })
-    .sweep(.003, .227, .33, 256, 141, { glide: .014, fm: .6, ratio: 2.4 })
-    .noise(0, .087, .51, 2240, 485)
-    .noise(.02, .35, .27, 450, 93));
-
-  add('bass', new Patch(.493)
-    .sweep(0, .478, .68, 93, hz(38), { glide: .006, fm: .88, ratio: 2, grit: 1.71, decay: .156, partials: harmonics })
-    .sweep(.002, .429, .53, 75, hz(38) * .997, { glide: .011, partials: [[2, .24], [3, .16]] })
-    .sweep(.001, .276, .33, 156, hz(50), { glide: .01, fm: 1.41, grit: 2, ratio: 2, partials: harmonics }),
-    { lowpass: 2800, drive: 1.62 });
-  add('pluck', new Patch(.625)
-    .sweep(0, .61, .6, 309, hz(62), { glide: .007, fm: 1.92, ratio: 2, partials: harmonics })
-    .sweep(.003, .569, .48, 298, hz(62) * .995, { glide: .012, partials: harmonics })
-    .sweep(.001, .26, .26, 602, hz(74), { glide: .01, fm: 1.32, ratio: 2, partials: harmonics })
-    .noise(0, .068, .21, 3440, 1120),
-    { lowpass: 6500, drive: 1.63 });
-  add('brass', new Patch(.876)
-    .sweep(0, .865, .57, 122, hz(50), { glide: .034, decay: .352, attack: .029, fm: .47, ratio: 2, partials: harmonics })
-    .sweep(0, .85, .56, 140, hz(50) * 1.014, { glide: .026, decay: .283, attack: .018, partials: harmonics })
-    .sweep(.008, .847, .38, 286, hz(62) * .99, { glide: .028, decay: .25, attack: .052, partials: harmonics })
-    .noise(.018, .477, .24, 780, 230, { motion: .12, attack: .019 }),
-    { lowpass: 5100, drive: 1.77 });
-  add('pad', new Patch(2.56)
-    .layer(0, 2.56, .36, (t, x) => {
-      const p = turn * hz(62) * t;
-      let v = 0;
-      for (const f of [.99, .998, 1.006, 1.012]) {
-        const a = p * f + .32 * sin(3.8 * t * f);
-        v += sin(a) + .38 * sin(2 * a) + .26 * sin(3 * a) + .13 * sin(4 * a) + .11 * sin(5 * a);
-      }
-      return v * (.81 - .26 * x);
-    }, .235, .86)
-    .noise(.04, 2.48, .13, 880, 1670, { q: 1.52, attack: .382, decay: 2.5, motion: .41, rate: .88, release: .81 }),
-    { lowpass: 3680, highpass: 105 });
-
-  // Resampled at written D4. The beating is inside each note, so these stay
-  // wide when doubled but keep a solid centre on a mono phone speaker.
-  const d=hz(62);
-  add('celesta', new Patch(1.62)
-    .layer(0,1.6,.61,(t)=>{
-      const p=turn*d*t;
-      return sin(p)*Math.exp(-2.55*t) + sin(p*2.003)*.41*Math.exp(-4*t)
-        + sin(p*2.994)*.29*Math.exp(-5.6*t)
-        + (sin(p*4.21)+sin(p*5.13))*.24*Math.exp(-17*t);
-    },.0014,.33)
-    .noise(0,.059,.12,5140,1830,{q:1.4})
-    .reflections([[.016,.13],[.041,.084]]),{highpass:160,lowpass:6100});
-  add('halo',new Patch(2.83)
-    .layer(0,2.8,.32,(t,x)=>{
-      const p=turn*d*t;
-      let value=0;
-      for(const f of [.993,.997,1.004,1.008]) {
-        const v=p*f+.32*sin(29*t+400*f)*x;
-        value+=sin(v)*.73+sin(v*2)*.38+sin(v*3)*(.34+.22*sin(t*2.7))
-          +sin(v*5)*.164+sin(v*7)*(.073+.051*sin(t*3.9));
-      }
-      return value;
-    },.372,.812)
-    .noise(.04,2.73,.145,1540,2752,{q:1.76,attack:.44,release:.99,decay:2.12,motion:.41,rate:.51}),
-    {highpass:168,lowpass:4050,drive:1.09});
-  add('acid',new Patch(.475)
-    .layer(0,.47,.79,(t)=>{
-      const p=turn*d*t;
-      return Math.exp(-7.5*t)*sin(p+(.33+3.8*Math.exp(-19*t))*sin(2*p));
-    },.003,.082)
-    .sweep(.002,.386,.49,d*.53,d*.5,{glide:.012,decay:.121,partials:harmonics}),
-    {drive:1.81,highpass:95,lowpass:3380});
-  add('anvil',new Patch(.616)
-    .noise(0,.049,.81,4900,1980,{q:1.51,decay:.012})
-    .sweep(0,.493,.63,172,112,{glide:.013,ratio:2.59,fm:3.41,grit:1.45})
-    .layer(0,.58,.32,t=>{
-      const phase=t*turn*286;
-      return (sin(phase)+sin(phase*2.31)*.72+sin(phase*3.98)*.37)*Math.exp(-9*t);
-    })
-    .reflections([[.026,.18],[.063,.17],[.16,.073]]),{highpass:94,drive:1.35});
+  drums(add);
+  add('bass', bass('pick'), { lowpass: 3780, drive: 1.43 });
+  add('motor', bass('motor'), { lowpass: 3430, drive: 1.45 });
+  add('grind', bass('grind'), { lowpass: 4180, drive: 1.71 });
+  add('acid', acid(false), { highpass: 78, drive: 1.63 });
+  add('squelch', acid(true), { highpass: 77, drive: 1.92 });
+  add('brass', brass(), { lowpass: 5070, drive: 1.79 });
+  add('strings', strings(), { highpass: 149, lowpass: 4410, drive: 1.19 });
+  add('saw', lead(), { highpass: 160, lowpass: 6400, drive: 1.46 });
+  add('razor', razor(), { highpass: 177, lowpass: 6640, drive: 1.28 });
+  add('pluck', pluck(false), { highpass: 166, lowpass: 5900, drive: 1.48 });
+  add('stab', pluck(true), { highpass: 139, lowpass: 5780, drive: 1.71 });
+  add('choir', choir(hz(50), false), { highpass: 122, lowpass: 4230, drive: 1.11 });
+  add('alto', choir(hz(62), false), { highpass: 158, lowpass: 4860, drive: 1.12 });
+  add('chant', choir(hz(50), true), { highpass: 132, lowpass: 4960, drive: 1.25 });
+  add('organ', organ(hz(50)), { highpass: 89, lowpass: 5310, drive: 1.26 });
+  add('toll', bell(), { highpass: 120, lowpass: 5300, drive: 1.08 });
+  add('crystal', crystal(), { highpass: 175, lowpass: 6800, drive: 1.2 });
 }

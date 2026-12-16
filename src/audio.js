@@ -1,5 +1,5 @@
 import { Mixer, glide } from './mixer.js';
-import { Score } from './score.js';
+import { Score, TRACKS } from './score.js';
 
 const clamp = (a, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, a));
 const interval = n => 2 ** (n / 12);
@@ -8,6 +8,10 @@ export class AudioFX extends Mixer {
   constructor() {
     super();
     this.score = new Score(this);
+    this.trackOverride = null;
+    this.runs = 0;
+    this.previewIndex = -1;
+    this.previewBoss = false;
     this.wind = [];
     this.sustain = null;
     this.motor = '';
@@ -17,8 +21,39 @@ export class AudioFX extends Mixer {
     this.rolling = '';
   }
 
+  // The jukebox gets a separate transport so a preview can never seek or
+  // change the sector of a paused run. The clock is idle outside the jukebox.
+  previewTrack(index, boss = false) {
+    this.stopPreview();
+    if (!Number.isInteger(index) || !TRACKS[index] || this.scene === 'playing' || this.scene === 'draft') return false;
+    this.unlock();
+    if (!this.active || this.solo || !this.musicOn || !this.mix.score) return false;
+    this.previewIndex = index;
+    this.previewBoss = !!boss;
+    this.applyLevels();
+    this.preview = new Score(this);
+    this.tickPreview();
+    this.previewTimer = setInterval(() => this.tickPreview(), 55);
+    return true;
+  }
+
+  tickPreview() {
+    this.preview?.update({ world: this.previewIndex, boss: this.previewBoss });
+  }
+
+  stopPreview() {
+    if (this.previewIndex < 0) return;
+    clearInterval(this.previewTimer);
+    this.preview = null;
+    this.previewIndex = -1;
+    this.previewBoss = false;
+    for (const voice of this.voices.music) this.release(voice, .04);
+    this.applyLevels();
+  }
+
   setScene(scene) {
     if (scene === this.scene) return;
+    this.stopPreview();
     const from = this.scene;
     this.scene = scene;
     if (scene !== 'playing') {
@@ -30,8 +65,7 @@ export class AudioFX extends Mixer {
       if (scene!=='draft') for (const v of this.voices.alert) this.release(v,.043);
     }
     if (scene === 'playing' && from !== 'paused' && from !== 'draft') {
-      this.score.step = 0;
-      this.score.due = 0;
+      this.score.reset(this.runs++);
       this.last.clear();
     }
     if (scene !== 'draft' && scene !== 'playing') {
@@ -43,7 +77,8 @@ export class AudioFX extends Mixer {
   updateMusic(dt, playing, overdrive, boss, opts = {}) {
     this.setScene(playing ? 'playing' : opts.draft ? 'draft' : 'paused');
     if (!this.active) return;
-    this.score.update({ ...opts, overdrive, boss });
+    const world = TRACKS[this.trackOverride] ? this.trackOverride : opts.world;
+    this.score.update({ ...opts, world, overdrive, boss });
     if (playing && !this.solo) this.ambience(opts.world ?? Math.floor(((opts.wave||1)-1)/10)%7);
   }
 
@@ -173,6 +208,7 @@ export class AudioFX extends Mixer {
     this.locked=false;
     this.motor = this.rolling = '';
     if(this.edge)glide(this.edge.gain,0,this.now,.12);
+    if(this.scoreSpace)glide(this.scoreSpace.gain,0,this.now,.12);
   }
   drive(id, firing, amount, pan, od = false, mod = null) {
     const name = id === 'laser' ? 'prism' : id === 'machinegun' ? 'turbine' : '';
@@ -181,11 +217,16 @@ export class AudioFX extends Mixer {
     if (!active) {
       if (this.rolling) {
         glide(this.edge.gain,0,this.now,.24);
+        glide(this.scoreSpace.gain,0,this.now,.17);
         this.rolling='';
       }
       return;
     }
     const t = this.now;
+    const sustained = id === 'rifle' || id === 'machinegun' || id === 'laser';
+    const music = this.musicOn && !this.solo && this.samples.has('kick');
+    const cut = sustained && music ? -3.15 * Math.min(1, this.mix.score / 66) : 0;
+    glide(this.scoreSpace.gain, cut, t, .33);
     if (this.rolling!==id) {
       this.rolling=id;
       this.jetStart=t;
@@ -313,6 +354,12 @@ export class AudioFX extends Mixer {
     this.warnMix(.36);
     this.signal('alarm', .322, 1.92);
     this.signal('alarm', .29, 1.92, .221);
+  }
+  bellkeeper(pan = 0) {
+    if (!this.allowed('bellkeeper', .45)) return;
+    this.warnMix(.36);
+    this.duck(.61, .29, .26);
+    this.signal('toll', .394, .749, 0, pan);
   }
   overdriveReady() {
     if (this.allowed('ready', 3)) this.notes('chime', [-5, 7, 14], .26, .082);

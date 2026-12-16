@@ -1,3 +1,4 @@
+import { flankX, clampEnemyX } from './lanes.js';
 import { sectorStrike } from './routes.js';
 import { BIOMES, DIVIDER_X, SPAWN_FAR, clamp, dist2, waveScale, weightedPick } from './utils.js';
 import { ENEMY_TYPES, WAVE_ARCHETYPES } from './data.js';
@@ -73,6 +74,8 @@ export function planWave(g,n) {
   run.waveTotal=g.spawnQueue.length;
   run.lossesThisWave=0;
   run.waveTime=0;
+  run.rearguard=0;
+  run.routed=false;
   run.levelsThisWave=0;
   run.waveKills=g.kills;
   run.row=0;
@@ -91,6 +94,10 @@ export function planWave(g,n) {
     y:n===1?554:542+draw()*161, radius:64, t:0, delay:n===1?4.5:3+draw()*3,
     duration:n===1?14:10.5, track:n>3&&draw()<.45, progress:0, inside:false,
   };
+  if(run.split) {
+    run.link.x=run.link.x<320?111:529;
+    if(n===4 && !run.rules.has('orbit'))run.modifier=null;
+  }
   run.link.origin=run.link.x;
   g.spawnTimer=.08;
   return isBoss;
@@ -113,7 +120,10 @@ export function spawnRow(g,maxLive) {
     if(form===1)ey+=58*(1-Math.abs(v*2-1));
     if(form===2)ex=28+v*271+(v>.5?57:0);
     if(form===3)ex=middle+(v-.5)*238;
-    const e=new Enemy(kind,clamp(ex+rng()*10-5,23,354),ey+rng()*15-7,g.diff,r.enemyRandom);
+    const jitter=rng()*10-5;
+    const x=r.split?flankX(r,row,i,cols,form,kind,jitter):clamp(ex+jitter,23,354);
+    const e=new Enemy(kind,x,ey+rng()*15-7,g.diff,r.enemyRandom);
+    if(r.split)e.x=clampEnemyX(g,e,x);
     g.enemies.push(e);
     if(kind==='colossus')g.renderer.triggerPortalSurge?.(1.25);
   }

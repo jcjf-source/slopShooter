@@ -123,6 +123,59 @@ async function interact(browser,origin,width,height,dpr) {
   assert.equal(await get(()=>localStorage.getItem('squadSurgeV2')),null,'The range wrote to career storage');
   console.log('  Sound unlock, six range kits, controls, mix and isolated progress ✓');
 
+  await act('#menuSettings');
+  await act('[data-page=music]');
+  await checkVisible(['[data-music=play]','[data-music=version]','[data-music=pin]']);
+  await act('[data-music="4"]');
+  await act('[data-music=version]');
+  await act('[data-music=pin]');
+  assert.deepEqual(await get(()=>[game.audio.previewIndex,game.audio.previewBoss,game.audio.trackOverride,
+    JSON.parse(localStorage.getItem('slopDisplay')).scoreTrack]),[4,true,4,4]);
+  await act('[data-page=settings]');
+  assert.equal(await get(()=>game.audio.previewIndex),-1);
+  await act('[data-page=music]');
+  await act('[data-music=pin]');
+  assert.equal(await get(()=>game.audio.trackOverride),null);
+  await act('[data-music=play]');
+  assert.equal(await get(()=>game.audio.previewIndex),4);
+  await act('#btnCloseHangar');
+  assert.equal(await get(()=>game.audio.previewIndex),-1);
+  const career=await get(()=>localStorage.getItem('squadSurgeV2'));
+  await act('#btnCodex');
+  await act('[data-page=threats]');
+  assert.equal(await get(async()=>{
+    const imgs=Array.from(document.querySelectorAll('.specimen img'));
+    await Promise.all(imgs.map(img=>img.decode()));
+    return imgs.filter(img=>img.naturalWidth===256).length;
+  }),5);
+  await checkVisible(['#hangarFooter [data-range]']);
+  await act('#hangarFooter [data-range]');
+  await tick(2);
+  assert.deepEqual(await get(()=>[game.run.split,game.renderer.split,game.gates[0].cx]),[true,true,320]);
+  assert.equal(await page.locator('#trialTarget').textContent(),'Twin rifts');
+  await checkVisible(['#frontL','#frontC','#frontR']);
+  await get(()=>{game.squad.y=421;});
+  for(const [id,key,x] of [['#frontR','l',531],['#frontC','k',320],['#frontL','j',109]]) {
+    if(touch)await act(id);
+    else await page.keyboard.press(key);
+    const at=await get(()=>{
+      const input={axis:()=>({x:0,y:0}),touch:{active:false},pointer:{}};
+      for(let i=0;i<130;i++)game.update(1/60,input);
+      game.ui.updateHud(game,true);
+      return game.squad.x;
+    });
+    assert.equal(at,x);
+    assert.equal(await page.locator(id).getAttribute('aria-pressed'),'true');
+  }
+  await act('[data-trial=target]');
+  await tick();
+  assert.equal(await get(()=>game.renderer.split),false);
+  await act('#rangeExit');
+  assert.equal(await get(()=>game.ui.hangar.page),'threats');
+  await act('#btnCloseHangar');
+  assert.equal(await get(()=>localStorage.getItem('squadSurgeV2')),career);
+  console.log('  Soundtrack playback and pin, Codex portraits, twin range and deck reset ✓');
+
   await act('#btnLoadout');
   await act('[data-kit=laser]');
   await act('[data-page=reserve]');
@@ -234,6 +287,26 @@ async function interact(browser,origin,width,height,dpr) {
     await tick();
     assert.equal(await get(()=>game.renderer.qualityLevel),2);
   }
+  // Drive the real HUD and scene through the first three-wave review.
+  await get(()=>{
+    game.enemies.length=0;
+    game.startWave(2);game.startWave(3);game.startWave(4);
+  });
+  await tick(2);
+  await checkVisible(['#frontL','#frontC','#frontR','#btnPause']);
+  assert.deepEqual(await get(()=>game.renderer.world.layouts.map(root=>root.visible)),[false,true]);
+  assert.equal(await page.locator('#hAdapt').textContent(),'Threat 1/5');
+  await act('#frontR');
+  assert.equal(await get(()=>game.run.goTo),'right');
+  await act('#btnPause');
+  assert.match(await page.locator('#pauseObjective').textContent(),/Next review on wave 7/);
+  await act('#pauseSettings');
+  await act('[data-page=music]');
+  await act('[data-music="1"]');
+  assert.equal(await get(()=>game.audio.previewIndex),1);
+  await act('#btnCloseHangar');
+  await act('#btnResume');
+  assert.equal(await get(()=>game.audio.previewIndex),-1);
   await get(()=>{game.autoDraft=false;game.wave=10;game._nextWave();});
   await state('route');
   await checkVisible(['[data-route="0"]','[data-route="1"]']);
@@ -241,6 +314,8 @@ async function interact(browser,origin,width,height,dpr) {
   else await act('[data-route="1"]');
   await state('playing');
   assert.equal(await get(()=>game.run.route.dangerous),true);
+  assert.deepEqual(await get(()=>game.renderer.world.layouts.map(root=>root.visible)),[true,false]);
+  assert.equal(await get(()=>game.run.goTo),null);
   await get(()=>{game.kills=25;});
   await act('#btnPause');
   await act('#btnMenu1');
