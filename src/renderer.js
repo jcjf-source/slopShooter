@@ -1,3 +1,4 @@
+import { gatePylon, gateFields } from './gateArt.js';
 import { EnergyBatch } from './energy.js';
 import { kitModel } from './kitModels.js';
 import { WEAPONS } from './data.js';
@@ -9,7 +10,6 @@ import { Atmosphere, RenderBudget } from './atmosphere.js';
 import { armourMaterial, crowdGeometry, finishArmour } from './crowd.js';
 import {
   createShadowBlobTexture,
-  createGateCurtainTexture,
   createGlowTexture,
   createRingTexture,
 } from './textures.js';
@@ -17,7 +17,6 @@ import {
   buildKnightGeometry,
   buildBossKnightGeometry,
   buildProjectileRocketGeometry,
-  buildGatePostGeometry,
   buildBoxGeometry,
   buildDiamondGeometry,
   buildPrismGeometry,
@@ -60,6 +59,7 @@ export class WebGLRenderer {
     this.cssHeight = 1;
     this.dpr = 1;
 
+    this.bridge = 0;
     this.scroll = 0;
     this.time = 0;
     this.chromatic = 0.0012;
@@ -98,7 +98,9 @@ export class WebGLRenderer {
     this.world = new Foundry(this.scene, this.renderer);
     this.atmosphere = new Atmosphere(this.renderer, this.world.uniforms);
     this._initInstancedMeshes();
-    this._initGateCurtains();
+    this.fields=gateFields(MAX_GATES,this.world.uniforms.uTime);
+    this.gateCount=0;
+    this.scene.add(this.fields);
     this._initEnergyLayers();
     this.energy = new EnergyBatch(this.scene, this.world.uniforms.uTime);
     this._loadBlenderModels();
@@ -107,12 +109,17 @@ export class WebGLRenderer {
 
   setSplit(value) {
     this.split=value;
-    this.world?.setSplit(value);
+    this.moveBridge(Number(value));
+  }
+
+  moveBridge(amount) {
+    this.bridge=amount;
+    this.world?.setSplit(amount);
   }
 
   getSurfaceHeight(x) {
-    if(this.split)return Math.abs(x-320)<60?.8:0;
-    return x > 420 && x < 617 ? .8 : 0;
+    const t=this.bridge;
+    return Math.abs(x-320-199.5*(1-t))<94-34.5*t?.8:0;
   }
 
   flash(x,y,color,energy=1) {
@@ -138,7 +145,7 @@ export class WebGLRenderer {
       enemy_bellkeeper: { geo: specialist('bellkeeper'), mat: rig, max: 2, cast: true },
       enemy_colossus: { geo: guardian("siege"), mat: rig, max: 8, cast: true },
       proj_rocket: { geo: buildProjectileRocketGeometry(), mat: armorMat, max: 320, cast: false },
-      gate_post: { geo: buildGatePostGeometry(), mat: armorMat, max: 64, cast: false },
+      gate_post: { geo: gatePylon(), mat: armorMat, max: 64, cast: false },
       box: { geo: buildBoxGeometry(), mat: armorMat, max: 128, cast: false },
       diamond: { geo: buildDiamondGeometry(), mat: armorMat, max: 780, cast: false },
       prism: { geo: buildPrismGeometry(), mat: armorMat, max: 64, cast: false },
@@ -205,30 +212,6 @@ export class WebGLRenderer {
     for (const kind of models) {
       this.registerModel(kind, `./assets/models/${kind}.glb`).catch(() => console.warn(`Using embedded geometry for ${kind}`));
     }
-  }
-
-  _initGateCurtains() {
-    this.gateCurtainTex = createGateCurtainTexture();
-    const geo = new THREE.PlaneGeometry(1, 1);
-    geo.translate(0, 0.5, 0);
-
-    this.gatePool = [];
-    for (let i = 0; i < MAX_GATES; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: '#2596ff',
-        alphaMap: this.gateCurtainTex,
-        transparent: true,
-        opacity: 0.85,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const m = new THREE.Mesh(geo, mat);
-      m.visible = false;
-      m.renderOrder = 2;
-      this.scene.add(m);
-      this.gatePool.push(m);
-    }
-    this.gateCount = 0;
   }
 
   _initEnergyLayers() {
@@ -363,7 +346,10 @@ export class WebGLRenderer {
     const aspect = this.cssWidth / this.cssHeight;
     const portrait=clamp((1.22-aspect)/.76,0,1);
     // Frame both banks on a narrow screen. Keep some follow for aiming.
-    const camX=(squadX-320)*(this.split?.2:.24+portrait*.46)+shakeX*.54;
+    const follow=.24+portrait*.46;
+    // Reduced motion holds one wide framing across both decks.
+    const blend=this.reducedMotion?1:this.bridge;
+    const camX=(squadX-320)*(follow+(.2-follow)*blend)+shakeX*.54;
     this.camera.fov=49+portrait*23+(this.reducedMotion?0:this.overdrive*1.9);
     this.camera.aspect = aspect;
     // The extra row of range controls eats into the bottom of short displays.
@@ -374,7 +360,7 @@ export class WebGLRenderer {
     else if(this.camera.view?.enabled)this.camera.clearViewOffset();
     else this.camera.updateProjectionMatrix();
     this.camPos[0]=camX;
-    this.camPos[1]=436+portrait*(this.split?442:379)+shakeY*.48;
+    this.camPos[1]=436+portrait*(379+63*blend)+shakeY*.48;
     this.camPos[2]=1280+portrait*20;
     this.camera.position.set(...this.camPos);
     this.camera.lookAt(camX*(.33+.40*portrait),0,222+portrait*6);
@@ -415,7 +401,6 @@ export class WebGLRenderer {
   beginFrame() {
     if (!this.supported) return;
     for (let i = 0; i < this.meshList.length; i++) this.meshList[i].count = 0;
-    for (let i = 0; i < this.gateCount; i++) this.gatePool[i].visible = false;
     this.shadowCount = 0;
     this.gateCount = 0;
     this.details = 0;
@@ -464,16 +449,14 @@ export class WebGLRenderer {
     }
   }
 
-  pushGate(x1, x2, y, h, height, r, g, b, alpha = 0.85) {
-    if (this.gateCount >= MAX_GATES) return;
-    const m = this.gatePool[this.gateCount++];
-    const cx = (x1 + x2) * 0.5 - 320;
-    const w = Math.abs(x2 - x1);
-    m.position.set(cx, h, y);
-    m.scale.set(w, height, 1);
-    m.material.color.setRGB(r, g, b);
-    m.material.opacity = clamp(alpha, 0, 0.95);
-    m.visible = true;
+  pushGate(x1,x2,y,h,height,r,g,b,alpha=1,charge=0,hit=0,dark=false) {
+    if(this.gateCount>=MAX_GATES)return;
+    const i=this.gateCount++, m=this.fields;
+    _mat4.makeScale(x2-x1,height,86);
+    _mat4.setPosition((x1+x2)*.5-320,h+2,y);
+    m.setMatrixAt(i,_mat4);
+    m.setColorAt(i,_color.setRGB(r,g,b));
+    m.geometry.attributes.state.setXYZW(i,alpha,charge,hit,Number(dark));
   }
 
   pushGlow(x, y, h, size, r, g, b, a = 1) {
@@ -551,6 +534,11 @@ export class WebGLRenderer {
       if(march&&count)march.needsUpdate=true;
       this._uploadInstanced(mesh,count);
     }
+    if(this.gateCount){
+      this.fields.geometry.attributes.state.needsUpdate=true;
+      this.fields.material.uniforms.uMotion.value=this.reducedMotion?0:1;
+    }
+    this._uploadInstanced(this.fields,this.gateCount);
     this._uploadInstanced(this.shadowMesh, this.shadowCount);
     this._uploadInstanced(this.glowMesh, this.glowCount);
     this._uploadInstanced(this.streakMesh, this.streakCount);

@@ -1,7 +1,8 @@
 import { drawSortie } from './specialists.js';
-import { TWIN, STANDARD, onBelt } from './lanes.js';
+import { drawGateLabels } from './gateLabels.js';
+import { TWIN, STANDARD } from './lanes.js';
 import { fmtNum, W, clamp } from './utils.js';
-import { RARITIES, POWERUPS, getStatSynergy } from './data.js';
+import { RARITIES, POWERUPS } from './data.js';
 
 // Crisp 2D Canvas overlay synchronized with WebGL2 projection:
 // Renders shootable Gate holographic banners, floating damage numbers, ground telegraphs,
@@ -35,9 +36,8 @@ export class UIOverlay {
 
     if (game.dangerLevel > 0.02) this._drawDangerVignette(ctx, game);
     this.blocks.length=0;
-    // The nearest gate always takes priority when the labels would collide.
-    this.gateTop = this.h-(this.small && this.h>535?115:7);
-    for (const gp of game.gates) this._drawGatePair(ctx, gp, game);
+    drawGateLabels(this,ctx,game);
+    if(game.run.shift?.moving)this._drawCrossing(ctx,game);
     this._drawWorldBars(ctx, game);
     if(game.run.sortie)drawSortie(this,ctx,game);
     if(game.run.flank)this._drawFlank(ctx,game.run.flank);
@@ -287,58 +287,29 @@ export class UIOverlay {
     ctx.restore();
   }
 
-  _drawGatePair(ctx,gp,game){
-    const g=gp.slot, r=this.renderer;
-    if(!g||g.claimed||gp.y<-600||gp.y>game.squad.y+48)return;
-    const p=r.project(gp.cx,gp.y,43);
-    const foot=r.project(gp.cx,gp.y,1);
-    const l=r.project(gp.x1,gp.y,42);
-    const width=Math.abs(p.x-l.x)*2;
-    const near=gp.y>50;
-    const tiny=this.h<=535;
-    const detail=near&&!tiny;
-    const h=detail?(this.small?51:61):tiny?(near?34:20):34;
-    const w=clamp(width*.9,tiny?86:this.small?94:108,this.small?131:184);
-    const x=clamp(p.x,w/2+7,this.w-w/2-7);
-    let y=Math.min(this.gateTop-h/2,p.y);
-    if(foot.y>this.h+36||y<60||p.y-y>h*.8)return;
-    this.gateTop=y-h/2-5;
-    this._reserve(x,y,w,h,true);
-    const rar=RARITIES[g.rar], col=rar.color;
-    const boost=g.weapon||game.range?null:getStatSynergy(game.weaponId,g.def.id);
-    const charging=onBelt(game,game.squad.x) && gp.y<game.squad.y;
-    const active=g.flash>0 || (charging&&near);
-    const legend=(g.weapon?'SWAP':'SHOOT TO UPGRADE');
-    let sub=g.weapon===game.weaponId?'POWER UP':g.weapon?g.sub:legend;
-    if(boost==='best')sub='SYNERGY';
-    if(boost==='nerf')sub='WEAK MATCH';
-    if(game.range)sub=charging?'CHARGING':game.run.split?'CENTRE TO TEST':'CROSS RIGHT TO TEST';
+  _drawCrossing(ctx,game) {
+    // Pin the marker to the physical conveyor while it travels. It fades
+    // before the next gate appears, and doesn't cover the player's feet.
+    const r=this.renderer, {progress:t,to}=game.run.shift;
+    const p=r.project(320+199.5*(1-r.bridge),120,25);
+    const width=this.small?68:86, height=this.small?23:29;
+    const x=clamp(p.x,width/2+4,this.w-width/2-4), y=p.y;
+    const c='#80faff';
     ctx.save();
-    ctx.globalAlpha=clamp((gp.y+600)/155,.12,1);
-    ctx.textAlign='center';ctx.textBaseline='middle';
-    this._plate(ctx,x,y,w,h,active?'#68ffff':col);
-    const left=x-w*.5, top=y-h*.5;
-    if(detail||!tiny||near) {
-      ctx.fillStyle=col;
-      ctx.font='800 '+(detail&&!this.small?13:10)+'px Barlow';
-      const tier=g.tier?'  +'+g.tier:'';
-      const kind=detail&&g.weapon?'KIT  /  ':'';
-      ctx.fillText(kind+rar.name.toUpperCase()+tier,x,top+(detail&&!this.small?11:8),w-12);
+    ctx.globalAlpha=clamp(Math.min(t/.13,(1-t)/.13),0,1);
+    this._plate(ctx,x,y,width,height,c);
+    ctx.fillStyle='#eeffff';
+    ctx.textBaseline='middle';ctx.textAlign='center';
+    ctx.font='900 '+(this.small?13:16)+'px Barlow';
+    const dir=to?-1:1;
+    ctx.fillText('GATES',x-dir*7,y);
+    ctx.strokeStyle=c;ctx.lineWidth=2;
+    ctx.beginPath();
+    for(let i=0;i<2;i++){
+      const a=x+(width/2-15+i*5)*dir;
+      ctx.moveTo(a,y-4);ctx.lineTo(a+dir*3,y);ctx.lineTo(a,y+4);
     }
-    ctx.fillStyle='#fff9ed';
-    ctx.font='900 '+(detail?(this.small?17:22):tiny?13:15)+'px Barlow';
-    ctx.fillText(g.getLabel(game).toUpperCase(),x,y+(detail?0:tiny&&!near?0:6),w-11);
-    if(detail){
-      ctx.font='800 '+(this.small?10:12)+'px Barlow';
-      ctx.fillStyle=boost==='best'?'#65ffc1':boost==='nerf'?'#ff7468':'#a5c9d9';
-      ctx.fillText(sub.toUpperCase(),x,top+h-(this.small?10:12),w-12);
-    }
-    if(g.charge>0||active){
-      ctx.fillStyle='#031119';
-      ctx.fillRect(left+4,top+h-3,w-8,4);
-      ctx.fillStyle='#77fafa';
-      ctx.fillRect(left+4,top+h-3,(w-8)*clamp(g.charge/g.chargeReq,0,1),4);
-    }
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -348,6 +319,14 @@ export class UIOverlay {
     if(sp.visible){
       ctx.save();
       const stand=game.lastStand>0;
+      // Drop the squad count behind the formation while taking a reward.
+      // On a short screen move the number beside it instead of into the HUD.
+      if(!stand && game.gates.some(p=>Math.abs(p.y-game.squad.y)<125 &&
+          game.squad.x>=p.x1-28 && game.squad.x<=p.x2+28)){
+        const below=r.project(game.squad.x,game.squad.y+78,0);
+        if(below.y<this.h-(this.small&&this.h>535?145:113))sp.y=below.y+22;
+        else sp.x=clamp(sp.x+(sp.x>this.w/2?-1:1)*Math.max(61,sp.s*106),36,this.w-36);
+      }
       const label=stand?'DASH NOW':'× '+fmtNum(game.squad.count);
       const col=stand?'#ffe07d':game.powers.shield>0?'#7af4fb':'#f0faef';
       ctx.font='900 '+(this.small?13:16)+'px Barlow';
@@ -539,8 +518,11 @@ export class UIOverlay {
     const mapY = (y) => ry + clamp((y + 1060) / 1960, 0, 1) * rh;
 
     ctx.fillStyle = '#ff3878';
-    const banks=game.run.split?[TWIN.left,TWIN.right]:[STANDARD.left];
-    for(const bank of banks)ctx.fillRect(mapX(bank.min+8),mapY(-1050)-1,(bank.max-bank.min-16)*rw/W,3);
+    const split=this.renderer.bridge;
+    const left=STANDARD.left.max+(TWIN.left.max-STANDARD.left.max)*split;
+    ctx.fillRect(mapX(8),mapY(-1050)-1,(left-16)*rw/W,3);
+    const width=(TWIN.right.max-TWIN.right.min-16)*rw/W*split;
+    if(width>0)ctx.fillRect(mapX(W-8)-width,mapY(-1050)-1,width,3);
 
     // Upcoming gates on the active conveyor.
     for (const gp of game.gates) {

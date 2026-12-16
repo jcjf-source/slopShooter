@@ -1,4 +1,4 @@
-import { frontAxis, steerX, clampEnemyX, laneAt, onBelt, TWIN, breach } from './lanes.js';
+import { BELT_SPEED, GATE_REACH, frontAxis, steerX, clampEnemyX, laneAt, onBelt, TWIN, breach } from './lanes.js';
 import { emitter } from './arsenal.js';
 import { W, dist2, VIEW_H, SPAWN_FAR, FOG_CLEAR, FOG_FAR, DIVIDER_X, DIVIDER_HALF_W, DIVIDER_Y_MAX, rand, clamp, lerp, pick, weightedPick, fmtNum, toRoman } from './utils.js';
 import { MAX_MULTI, TIERS, WEAPONS, WEAPON_MAP, RARITIES, weaponPerks, ENEMY_TYPES, BOSS_TYPES, BOSS_AFFIXES, GATE_TYPES, POWERUPS, rollRarity, remapStatsForWeapon } from './data.js';
@@ -1083,12 +1083,12 @@ export class GatePair {
     this.left = null;
   }
 
-  update(dt, game) {
-    this.y += 68 * dt;
+  update(dt, game, step = BELT_SPEED * dt) {
+    this.y += step;
     if (this.slot.flash > 0) this.slot.flash = Math.max(0, this.slot.flash - dt);
 
     // A gate is only collected in the conveyor lane.
-    if (!this.slot.claimed && this.y >= game.squad.y - 24 && this.y <= game.squad.y + 38) {
+    if (!this.slot.claimed && this.y >= game.squad.y - GATE_REACH && this.y <= game.squad.y + 38) {
       if (onBelt(game,game.squad.x)) {
         this.slot.claimLabel = this.slot.getLabel(game);
         this.slot.apply(game);
@@ -1104,8 +1104,17 @@ export class GatePair {
     return null;
   }
 
+  // Extend the gate posts from the newly locked conveyor. Keep targeting
+  // and charge live from the very first frame of the incoming wave.
+  reveal(game) {
+    if (!game?.run?.arrived) return 1;
+    const t=clamp(game.run.waveTime/.28,0,1);
+    return t*t*(3-2*t);
+  }
+
   draw(renderer, game = null) {
-    const a = fogAlpha(this.y);
+    const lift = this.reveal(game);
+    const a = fogAlpha(this.y) * lift;
     if (a <= 0.02 || this.slot.claimed) return;
     const slot = this.slot;
     const rar = RARITIES[clamp(slot.rar, 0, RARITIES.length - 1)];
@@ -1115,40 +1124,36 @@ export class GatePair {
     // Gate curtain & aura reflect the gate's RARITY (with special glowing aura for Fabled, Cosmic & Singularity)
     const col = slot.flash > 0 ? [1.0, 1.0, 1.0] : rar.rgb;
     const aura = rar.aura || rar.rgb;
-    const postCol = rar.darkCore ? [0.92, 0.96, 1.0] : rar.glowEffect ? aura : [0.72, 0.78, 0.84];
-    const postEm = rar.glowEffect ? 1.45 : 0.25;
+    const hit = clamp(slot.flash/.08,0,1);
+    const moving=!renderer.reducedMotion;
+    const charge=clamp(slot.charge/Math.max(1,slot.chargeReq),0,1);
+    const light=rar.darkCore ? aura : col;
+    const height=96*lift;
+    const width=this.x2-this.x1;
+    const size=width<180?19:23;
 
-    // Metallic gate posts + translucent glowing energy curtain
-    renderer.pushMesh('gate_post', this.x1, this.y, 0, 12, 84, 12, 0, postCol[0], postCol[1], postCol[2], a, postEm);
-    renderer.pushMesh('gate_post', this.x2, this.y, 0, 12, 84, 12, 0, postCol[0], postCol[1], postCol[2], a, postEm);
-
-    if (renderer.pushGate) {
-      const opacity = rar.darkCore ? 0.65 : 0.36;
-      renderer.pushGate(this.x1, this.x2, this.y, 0, 78, col[0], col[1], col[2], opacity * a);
+    // Keep the two bevelled pylons and the charge rail rooted to the same
+    // footprint used for collision. The veil is behind the actual prize.
+    for(const x of [this.x1,this.x2]){
+      renderer.pushMesh('gate_post',x,this.y,0,size,height,27,0,...light,a,.85);
+      renderer.pushGlow(x,this.y,height*.96,18+hit*9,...aura,(.73+hit*.28)*a);
+      renderer.pushGlow(x,this.y,height*.12,23,...aura,.49*a);
     }
+    renderer.pushGate?.(this.x1,this.x2,this.y,0,height*.925,...aura,a,charge,hit,rar.darkCore);
 
-    // Pulsing glowing aura for Fabled (red), Cosmic (purple), and Singularity (black core + silver glow)
-    if (rar.glowEffect) {
-      const pulse = 0.72 + 0.28 * Math.sin(t * 6.5 + this.y * 0.02);
-      const glowA = (rar.darkCore ? 0.92 : 0.78) * pulse * a;
-      renderer.pushGlow(this.x1, this.y, 52, 42 * pulse, aura[0], aura[1], aura[2], glowA);
-      renderer.pushGlow(this.x2, this.y, 52, 42 * pulse, aura[0], aura[1], aura[2], glowA);
-      renderer.pushGlow(this.cx, this.y, 32, 68 * pulse, aura[0], aura[1], aura[2], glowA * 0.85);
-      renderer.pushRing(this.cx, this.y, 92 + Math.sin(t * 5) * 8, aura[0], aura[1], aura[2], 0.55 * a);
+    if(rar.glowEffect){
+      const pulse=moving?Math.sin(t*4+this.y*.02):0;
+      renderer.pushGlow(this.cx,this.y,height*.14,width*.48,...aura,(.39+.09*pulse)*a);
+      renderer.pushRing(this.cx,this.y,width*.44+3*pulse,...aura,.41*a);
     }
-
-    // Display the unique 3D weapon model directly on weapon gates with a rarity-colored halo
-    if (wObj) {
-      const bob = Math.sin(t * 3.8 + this.y * 0.01) * 5;
-      renderer.pushMesh(
-        `wep_${wObj.id}`,
-        this.cx, this.y, 74 + bob,
-        66, 66, 66,
-        Math.sin(t * 1.8) * 0.35,
-        1.0, 1.0, 1.0, a, slot.flash > 0 ? 2.2 : rar.glowEffect ? 0.85 : 0.45
-      );
-      const haloSize = rar.glowEffect ? 62 : 46;
-      renderer.pushGlow(this.cx, this.y, 92 + bob, haloSize, aura[0], aura[1], aura[2], (rar.glowEffect ? 0.88 : 0.62) * a);
+    if(wObj) {
+      const bob=moving?Math.sin(t*2.4+this.y*.008)*3:0;
+      const scale=Math.min(76,width*.41)*lift;
+      // Pitch the model towards the camera, with enough clearance for the
+      // whole profile even on the narrow Twin Rifts conveyor.
+      renderer.pushMesh('wep_'+wObj.id,this.cx,this.y+24,(52+bob)*lift,
+        scale,scale,scale,moving?Math.sin(t*1.4)*.17:0,1,1,1,a,.86,-.56,.11);
+      renderer.pushGlow(this.cx,this.y+2,height*.53,scale*.71,...aura,.40*a);
     }
   }
 }

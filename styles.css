@@ -324,7 +324,7 @@ kbd{margin-left:auto;display:inline-grid;place-items:center;min-width:19px;paddi
   .tt{font-size:10px}
   .tn{font-size:15px}
   .td{font-size:12px}
-  #fieldNote{font-size:13px;bottom:calc(var(--y2) + 108px)}
+  #fieldNote{width:max-content;font-size:13px;bottom:calc(var(--y2) + 108px)}
 }
 @media(max-width:739px) and (min-height:536px){
   #actionBar .manual,#actionBar .auto{left:max(var(--x1),calc(50% - 225px));right:max(var(--x2),calc(50% - 225px));transform:none;gap:6px}
@@ -1203,6 +1203,9 @@ body:not(.reduced) #hWeaponIcon img,body:not(.reduced) #swapIcon img{animation:k
 #frontLine[data-focus=left] #frontL,#frontLine[data-focus=right] #frontR,#frontLine[data-focus=centre] #frontC{
   --lamp:#64fff9;background:#06414bef;color:#86fff9;box-shadow:inset 0 0 0 1px #51ede9}
 #frontLine[data-warn=left] #frontL,#frontLine[data-warn=right] #frontR{--lamp:#ff4963;background:#651c2ef2;color:#fff}
+#frontLine.choosing{animation:alignLanes .34s both}
+#frontLine.choosing :is(#frontL,#frontR) i{opacity:0}
+@keyframes alignLanes{from{opacity:0}to{opacity:1}}
 #frontLine button.lost{box-shadow:inset 0 -3px #ac263f}
 #frontLine button.enRoute{outline:2px solid #fff7c8;outline-offset:-2px}
 body.range #hud:not(.hidden){display:block}

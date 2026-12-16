@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fixture, stationary } from './fixture.mjs';
 import { splitWave, laneAt, laneBounds, steerX, clampEnemyX, frontReadout, breach,
-  bankFronts, LEAK_LIMIT, FRONT_MEDALS, TWIN } from '../src/lanes.js';
+  bankFronts, twinControls, CROSSING_SECONDS, LEAK_LIMIT, FRONT_MEDALS, TWIN } from '../src/lanes.js';
 import { SPAWN_FAR, DIVIDER_Y_MAX as line } from '../src/utils.js';
 import { WEAPONS, GATE_TYPES } from '../src/data.js';
 import { Enemy, GatePair } from '../src/entities.js';
@@ -16,6 +16,131 @@ assert.notDeepEqual(deck,schedule('not two'));
 assert.ok(deck.every(n=>n%5!==0 && n%10!==1));
 for(let s=1;s<=9;s++)assert.equal(deck.filter(n=>Math.trunc(n/10)===s).length,3);
 for(const mode of ['op','daily','range'])assert.deepEqual(schedule('two',mode),[]);
+
+// Drive real clear/checkpoint/next-wave transitions in both directions.
+for(const rate of [20,30,60,120])for(const n of [3,4,7,8]){
+  const calls=[];
+  const audio=new Proxy({bridge:to=>calls.push(to)},{get:(o,k)=>o[k]??(()=>{})});
+  const g=fixture('crossing/'+n,audio);
+  const step=()=>g.update(1/rate,stationary);
+  g.renderer.setSplit=split=>{g.renderer.bridge=Number(split);};
+  g.renderer.moveBridge=value=>{g.renderer.bridge=value;};
+  g.startRun();
+  g.startWave(n);
+  const to=!g.run.split;
+  g.enemies.length=g.spawnQueue.length=g.gates.length=0;
+  g.squad.x=to?232:350;
+  g.squad.y=461;
+  step();
+  assert.equal(g.phase,'checkpoint');
+  assert.equal(g.run.nextSplit,to);
+  assert.equal(g.run.shift.to,to);
+  step();
+  assert.equal(g.phase,'intermission');
+  assert.equal(twinControls(g.run),to);
+  g.powers.shield=4;g.overdrive=4;g.comboTimer=4;
+  let prev=g.renderer.bridge, maxStep=0, peak=0;
+  for(let j=0;j<rate*2 && g.wave===n;j++){
+    const x=g.squad.x;
+    if(j===Math.round(.6*rate)){
+      const left=g.phaseTimer;
+      g.state='paused';step();
+      assert.equal(g.phaseTimer,left);
+      assert.equal(g.renderer.bridge,prev);
+      g.state='playing';
+    }
+    assert.equal(g.enemies.length+g.gates.length,0);
+    step();
+    const next=g.renderer.bridge;
+    const change=(to?1:-1)*(next-prev);
+    assert.ok(change>=0 && change<1.5/(.81*CROSSING_SECONDS*rate)+1e-6);
+    maxStep=Math.max(maxStep,Math.abs(g.squad.x-x));
+    peak=Math.max(peak,Math.min(next,1-next));
+    prev=next;
+  }
+  assert.ok(maxStep<=66/rate,'Divider pushed the squad too far in a single frame');
+  assert.ok(peak>.45,'Missed the moving deck');
+  assert.equal(g.renderer.bridge,Number(to));
+  assert.equal(g.run.split,to);
+  assert.equal(g.run.shift,null);
+  assert.equal(g.wave,n+1);
+  for(const buff of [g.overdrive,g.comboTimer,g.powers.shield])
+    assert.ok(Math.abs(buff-3.3)<1/rate,'Extra crossing time spent a temporary boost');
+  assert.ok(g.gates[0].reveal(g)<.1);
+  for(let j=0;j<Math.ceil(rate*.3);j++)step();
+  assert.equal(g.gates[0].reveal(g),1);
+  assert.deepEqual(calls,[to]);
+}
+{
+  const g=fixture('last gate');
+  g.startRun();g.startWave(3);
+  g.squad.x=510;
+  g.comboTimer=8;
+  g.spawnQueue.length=g.enemies.length=0;
+  g.gates.length=1;
+  const gate=g.gates[0];
+  gate.y=g.squad.y-220;
+  for(let i=0;i<170;i++)g.update(1/60,stationary);
+  assert.equal(g.phase,'checkpoint');
+  assert.equal(gate.slot.claimed,false);
+  assert.equal(twinControls(g.run),false);
+  for(let i=0;i<15;i++)g.update(1/60,stationary);
+  assert.ok(gate.slot.claimed && g.run.shift.moving);
+  assert.equal(g.run.gates,1);
+  for(let i=0;i<36;i++)g.update(1/60,stationary);
+  g.run.goTo='left';
+  for(let i=0;i<54 && g.wave===3;i++)g.update(1/60,stationary);
+  assert.ok(g.wave===4 && g.run.goTo==='left','Lane order lost at deploy');
+  assert.ok(Math.abs(g.comboTimer-4.7)<.05,'The final gate and the crossing share the same intermission');
+  for(let i=0;i<60;i++)g.update(1/60,stationary);
+  assert.equal(g.squad.x,TWIN.left.centre);
+  assert.equal(g.run.goTo,null);
+}
+// A fast clear can leave the entire belt outstanding. The same deck
+// distance drives the artwork and every reward, even through a pause.
+for(const hz of [20,30,60,120])for(const wave of [1,3,4,5]){
+  const g=fixture('conveyor/'+wave);
+  g.startRun();g.startWave(wave);
+  g.boss=null;
+  g.spawnQueue.length=g.enemies.length=0;
+  g.squad.x=g.gates[0].cx;
+  g.squad.y=710;
+  const gates=g.gates.slice(), starts=gates.map(p=>p.y);
+  const original=g.renderer.beltTravel||0;
+  const arrivals=[];
+  for(let i=0;i<hz*3.2 && g.gates.length;i++){
+    if(i===hz){
+      const y=g.gates.at(-1).y;
+      g.state='paused';g.update(1/hz,stationary);g.state='playing';
+      assert.equal(g.gates.at(-1).y,y);
+    }
+    const before=g.renderer.beltTravel||0;
+    g.update(1/hz,stationary);
+    assert.ok(g.renderer.beltTravel-before<1100/hz,'Gate jumped through a collection window');
+    for(const p of g.gates)
+      assert.ok(Math.abs((p.y-starts[gates.indexOf(p)])-(g.renderer.beltTravel-original))<1e-7,'Belt slipped');
+    if(g.run.gates>arrivals.length){
+      assert.equal(g.run.gates,arrivals.length+1,'Overlapping rewards');
+      assert.ok(gates[arrivals.length].slot.claimed,'Rewards arrived out of order');
+      arrivals.push(i/hz);
+    }
+  }
+  assert.equal(arrivals.length,wave===5?4:3);
+  assert.ok(Math.abs(arrivals.at(-1)-196/68)<1/hz+.001,'Late gate timing changed');
+}
+{
+  const g=fixture('cancelled crossing');
+  g.renderer.setSplit=split=>{g.renderer.bridge=Number(split);};
+  g.renderer.moveBridge=value=>{g.renderer.bridge=value;};
+  g.startRun();g.startWave(3);
+  g.spawnQueue.length=g.enemies.length=g.gates.length=0;
+  for(let i=0;i<44;i++)g.update(1/60,stationary);
+  assert.ok(g.renderer.bridge>.4 && g.renderer.bridge<.6);
+  g.startWave(3);
+  assert.equal(g.renderer.bridge,0);
+  assert.equal(g.gates[0].reveal(g),1);
+}
+console.log('Continuous deck travel, paused crossings, protected boosts and late gate collection ✓');
 
 function twin() {
   const g=fixture('two');

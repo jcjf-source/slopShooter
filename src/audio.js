@@ -1,5 +1,5 @@
 import { Mixer, glide } from './mixer.js';
-import { Score, TRACKS } from './score.js';
+import { Score, TRACKS, trackForWave } from './score.js';
 
 const clamp = (a, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, a));
 const interval = n => 2 ** (n / 12);
@@ -77,7 +77,8 @@ export class AudioFX extends Mixer {
   updateMusic(dt, playing, overdrive, boss, opts = {}) {
     this.setScene(playing ? 'playing' : opts.draft ? 'draft' : 'paused');
     if (!this.active) return;
-    const world = TRACKS[this.trackOverride] ? this.trackOverride : opts.world;
+    const world = TRACKS[this.trackOverride] ? this.trackOverride :
+      opts.horde && opts.wave ? trackForWave(opts.wave) : opts.world;
     this.score.update({ ...opts, world, overdrive, boss });
     if (playing && !this.solo) this.ambience(opts.world ?? Math.floor(((opts.wave||1)-1)/10)%7);
   }
@@ -209,6 +210,7 @@ export class AudioFX extends Mixer {
     this.motor = this.rolling = '';
     if(this.edge)glide(this.edge.gain,0,this.now,.12);
     if(this.scoreSpace)glide(this.scoreSpace.gain,0,this.now,.12);
+    if(this.weaponTrim)glide(this.weaponTrim.gain,1,this.now,.12);
   }
   drive(id, firing, amount, pan, od = false, mod = null) {
     const name = id === 'laser' ? 'prism' : id === 'machinegun' ? 'turbine' : '';
@@ -218,6 +220,7 @@ export class AudioFX extends Mixer {
       if (this.rolling) {
         glide(this.edge.gain,0,this.now,.24);
         glide(this.scoreSpace.gain,0,this.now,.17);
+        glide(this.weaponTrim.gain,1,this.now,.17);
         this.rolling='';
       }
       return;
@@ -225,8 +228,11 @@ export class AudioFX extends Mixer {
     const t = this.now;
     const sustained = id === 'rifle' || id === 'machinegun' || id === 'laser';
     const music = this.musicOn && !this.solo && this.samples.has('kick');
-    const cut = sustained && music ? -3.15 * Math.min(1, this.mix.score / 66) : 0;
-    glide(this.scoreSpace.gain, cut, t, .33);
+    // Leave the initial attack intact. Ease back long volleys so the bass
+    // harmonics and snare stay audible even with the small-speaker low cut.
+    const space = sustained && music ? Math.min(1, this.mix.score / 66) : 0;
+    glide(this.scoreSpace.gain, -4.85 * space, t, .33);
+    glide(this.weaponTrim.gain, 1 - (this.mix.smallSpeakers ? .23 : .17) * space, t, space ? .88 : .12);
     if (this.rolling!==id) {
       this.rolling=id;
       this.jetStart=t;
@@ -363,6 +369,10 @@ export class AudioFX extends Mixer {
   }
   overdriveReady() {
     if (this.allowed('ready', 3)) this.notes('chime', [-5, 7, 14], .26, .082);
+  }
+  bridge(opening) {
+    const v=this.voice('gantry',.235,{pan:opening?.64:.01});
+    if(v?.panner)glide(v.panner.pan,opening?0:.64,v.start+.15,.99);
   }
   flank(phase,pan){
     if(phase==='open'){

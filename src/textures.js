@@ -86,20 +86,6 @@ export function createShadowBlobTexture() {
   return makeMaskTexture(c);
 }
 
-export function createGateCurtainTexture() {
-  const w = 128, h = 128;
-  const c = makeCanvas(w, h);
-  const ctx = c.getContext('2d');
-  const g = ctx.createLinearGradient(0, h, 0, 0);
-  g.addColorStop(0.0, 'rgba(255, 255, 255, 0.96)');
-  g.addColorStop(0.30, 'rgba(255, 255, 255, 0.72)');
-  g.addColorStop(0.70, 'rgba(255, 255, 255, 0.24)');
-  g.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, w, h);
-  return makeMaskTexture(c);
-}
-
 export function createGlowTexture() {
   const c = makeCanvas(64, 64);
   const ctx = c.getContext('2d');

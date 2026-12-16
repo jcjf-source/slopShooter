@@ -9,7 +9,7 @@ import './score.mjs';
 
 const write = process.argv.includes('--write');
 const sampleRate = 44100;
-const modes = ['solo', 'combat', 'mute', 'score', 'live', 'phone', 'switch', 'mod1', 'mod2', 'tour', 'overdrive', 'segue'];
+const modes = ['solo', 'combat', 'mute', 'score', 'live', 'phone', 'switch', 'mod1', 'mod2', 'tour', 'overdrive', 'segue', 'crossing', 'chapters'];
 // Optional long renders, e.g. node tests/audio.mjs track0 boss4 --bars=16 --write
 const songs = TRACKS.flatMap((_,i)=>['track'+i, 'boss'+i, 'phone'+i]);
 const requested = process.argv.filter(id => modes.includes(id) || songs.includes(id) || ['opening','mobile','sampler'].includes(id));
@@ -39,10 +39,10 @@ async function render({ mode, sampleRate, write, song, bars }) {
     return { title:track.title, world:boss ? 0 : i, boss, start, end };
   });
   const duration = sampler ? end + 3.5 : song ? bars * 240 / song.bpm :
-    { overdrive:36, mute: 5, tour: 42, score: 26, switch: 3 }[mode] || 18;
+    { chapters:42, crossing:9, overdrive:36, mute: 5, tour: 42, score: 26, switch: 3 }[mode] || 18;
   const offline = new OfflineAudioContext(2, duration * sampleRate, sampleRate);
   let now = 0;
-  const rejected=[];
+  const rejected=[], gantry=[];
   class Print extends AudioFX {
     unlock() {} // Offline rendering has no audio device to resume.
     voice(name,level,opts) {
@@ -50,6 +50,7 @@ async function render({ mode, sampleRate, write, song, bars }) {
       const v=super.voice(name,level,opts);
       if(!v && opts?.group==='weapon' && this.active && this.mix.weapons)rejected.push(name);
       if(!v && opts?.group==='music')rejected.push(name);
+      if(name==='gantry' && v?.panner)gantry.push(v.panner.pan.value);
       return v;
     }
     get now() { return now; }
@@ -64,14 +65,15 @@ async function render({ mode, sampleRate, write, song, bars }) {
   audio.setMix({smallSpeakers:mode.startsWith('phone') || mode==='mobile'});
   if (mode==='segue' || mode==='tour') audio.setMix({effects:0});
   const items = ['rifle', 'machinegun', 'shotgun', 'sniper', 'rocket', 'laser'];
-  const fps = ['phone','mobile','segue'].includes(mode)?30:60;
+  const fps = ['phone','mobile','segue','chapters'].includes(mode)?30:60;
   const mock=new Proxy({}, {get:()=>()=>{}});
   const renderer={supported:true, setBiome(){}, updateCamera(){}, scroll:0,overdrive:0,chromatic:0,bossDanger:0};
   const game=new Game(renderer,mock,audio,mock);
   const axis={x:0,y:0}, input={axis:()=>axis,touch:{active:false},pointer:{}};
   game.autoDraft=game.autoAim=game.autoRecruit=true;
   const opening = mode==='opening' || mode==='mobile';
-  if(mode==='live' || opening)game.startRun();
+  if(mode==='live' || opening || mode==='crossing')game.startRun();
+  if(mode==='crossing')game.startWave(3);
   let index=-1;
   let cancelled=0, dangerCount=0;
   const checkPools=()=>{
@@ -159,6 +161,21 @@ async function render({ mode, sampleRate, write, song, bars }) {
       checkPools();
       continue;
     }
+    if(mode==='chapters'){
+      // Compress three sector openings into one mobile run. Keep ambient
+      // effects on the real sector and fire into each new arrangement.
+      const chapter=Math.floor(now/6);
+      const wave=[1,5,8,11,15,18,21][chapter];
+      const world=Math.floor((wave-1)/10);
+      const boss=wave%5===0, firing=now%6>=3;
+      audio.updateMusic(1/fps,true,boss&&firing,boss,{world,horde:true,wave,bossPhase:firing?2:1});
+      if(now%6===4 && (audio.score.style!==[0,3,4,1,5,6,2][chapter] || audio.sectorSound!==world))
+        throw Error('Wrong score or ambience at wave '+wave);
+      audio.drive('rifle',firing,.8,.1);
+      if(firing && i%5===0) audio.shoot('rifle',{gap:5/fps,od:boss});
+      checkPools();
+      continue;
+    }
     if(mode==='tour'){
       const world=Math.floor(now/6);
       audio.updateMusic(1/fps,true,false,false,{world,wave:world*10+1});
@@ -170,6 +187,15 @@ async function render({ mode, sampleRate, write, song, bars }) {
       if (i===7*fps) audio.bossWarn();
       audio.updateMusic(1/fps,true,now>=12&&now<16,now>=7&&now<14,
         {wave:5,bossPhase:now>=9&&now<14?2:0});
+      checkPools();
+      continue;
+    }
+    if(mode==='crossing'){
+      // Clear both waves on cue and let the real checkpoint logic trigger
+      // the moving belt, the return to a single lane and the boss downbeat.
+      if(i===fps || i===5*fps)game.enemies.length=game.spawnQueue.length=game.gates.length=0;
+      if(i===2*fps)game.run.goTo='right';
+      game.update(1/fps,input);
       checkPools();
       continue;
     }
@@ -280,7 +306,7 @@ async function render({ mode, sampleRate, write, song, bars }) {
     : song ? Array.from({length:Math.ceil(bars/4)},(_,i)=>({
     bar:1+i*4,...analyse(i*960/song.bpm, Math.min(duration,(i+1)*960/song.bpm))
   })) : mode==='overdrive'?
-    Array.from({length:18},(_,i)=>({id:items[i%6],variant:Math.floor(i/6),...analyse(i*2,i*2+2)})) : mode === 'tour' ?
+    Array.from({length:18},(_,i)=>({id:items[i%6],variant:Math.floor(i/6),...analyse(i*2,i*2+2)})) : mode === 'tour' || mode === 'chapters' ?
     Array.from({length:7},(_,world)=>({world,...analyse(world*6+2,world*6+6)})) : mode === 'mute'
     ? [[1.1, 1.5], [2.95, 3.15], [4.22, 4.93]].map(([x, y]) => analyse(x, y))
     : items.slice(0,Math.floor(duration/3)).map((id, i) => ({ id, ...analyse(i * 3, i * 3 + 2.5) }));
@@ -295,7 +321,7 @@ async function render({ mode, sampleRate, write, song, bars }) {
     for (let i = 0; i < bytes.length; i += 24000) base64.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24000))));
     window.mix = base64.join('');
   }
-  return { rejected,samples: audio.samples.size, total: analyse(0, duration), sections, peaks, cancelled, dangerCount, speed };
+  return { rejected,gantry,samples: audio.samples.size, total: analyse(0, duration), sections, peaks, cancelled, dangerCount, speed };
 }
 
 function exportWave(name, pcm) {
@@ -334,10 +360,14 @@ await withBrowser(async (browser, origin) => {
     assert.deepEqual(stats.rejected,[],'Dropped weapon or music cues in '+mode+' · '+stats.rejected.slice(0,6));
     assert.ok(stats.total.peak < -.2 && stats.total.peak > -30, 'Peak level out of range');
     assert.ok(stats.total.stereo > -66, 'Missing stereo image');
-    if (mode==='tour') {
+    if (mode==='tour' || mode==='chapters') {
       for (const sector of stats.sections) assert.ok(sector.mono>-41,'No score at sector '+sector.world);
     }
-    if (song || mode==='tour') assert.ok(stats.total.gapMs<150, 'Gap in '+mode);
+    if (mode==='crossing') {
+      assert.equal(stats.gantry.length,2,'One bridge movement per change');
+      assert.ok(stats.gantry[0]>.5 && Math.abs(stats.gantry[1])<.05,'Bridge movement follows the belt');
+    }
+    if (song || mode==='tour' || mode==='chapters' || mode==='crossing') assert.ok(stats.total.gapMs<150, 'Gap in '+mode);
     if (mode==='sampler') for (const part of stats.sections) assert.ok(part.gapMs < 150, 'Gap in '+part.title);
     if (mode==='segue') {
       stats.sections.forEach((part,i)=>{

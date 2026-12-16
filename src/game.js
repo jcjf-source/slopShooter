@@ -1,6 +1,6 @@
 import { threatLabel, adaptHorde, siegeHit, supplyChance, warpScale } from './pressure.js';
 import { planSortie, tickSortie, sortieWindow } from './specialists.js';
-import { frontAxis, configureLanes, laneAt, laneBounds, gateLane, canHit, clampEnemyX, bankFronts } from './lanes.js';
+import { BELT_SPEED, beltStep, frontAxis, configureLanes, focusBank, previewDeck, startCrossing, moveDeck, INTERMISSION_SECONDS, CROSSING_SECONDS, laneAt, laneBounds, gateLane, canHit, clampEnemyX, bankFronts } from './lanes.js';
 import { planFlank, tickFlank, drawFlank } from './flanks.js';
 import { courses, settleRoute, pullWell, drawSectorStrike } from './routes.js';
 import { pelletCount } from './mods.js';
@@ -565,7 +565,7 @@ export class Game {
     const isBoss = planWave(this, n);
     adaptHorde(this, losses);
     const p=this.run.pressure;
-    if(p?.changed || p?.extraChange) {
+    if(!this.run.arrived && (p?.changed || p?.extraChange)) {
       const rises=(p.changed||p.extraChange)>0;
       this.ui.toast('HORDE ADAPTATION',(rises?'Threat rises to ':'Threat falls to ')+threatLabel(p),
         p.changed ? rises?'Faster, tougher enemies':'Reinforcements slow down' :
@@ -613,15 +613,16 @@ export class Game {
       this.boss = new Boss(n, bossNum, this);
       this.audio.bossWarn();
       this.renderer.bossDanger = 1.0;
-      if (this.renderer.triggerPortalSurge) this.renderer.triggerPortalSurge(1.4);
-      this.showBanner(
+      this.renderer.triggerPortalSurge?.(this.run.arrived ? .52 : 1.4);
+      if (!this.run.arrived) this.showBanner(
         this.boss.finale ? 'CORE BREACH' : this.boss.mega ? 'MEGA-BOSS' : 'BOSS APPROACHING',
         this.boss.getName(),
         '#ff3868'
       );
-    } else if (this.run.split) {
-      this.renderer.triggerPortalSurge?.(1.1);
-      this.showBanner('TWIN RIFTS', 'WAVE '+n+' · TWO FRONTS · CENTRE GATES', '#ffbc6e');
+    } else if (this.run.arrived || this.run.split) {
+      // The conveyor and the lane controls already signal the change.
+      // Leave the sightline to the portals clear when the horde appears.
+      this.renderer.triggerPortalSurge?.(.26);
     } else if (arch && n % 2 === 0) {
       this.showBanner(arch.name, `WAVE ${n} · ${arch.hint}`, arch.color);
     } else if (n % 10 === 1 && n > 1) {
@@ -1287,7 +1288,7 @@ export class Game {
       });
     }
 
-    if ((e.def.colossus || (e.def.specialist && this.wave>=11)) && this.run.pressure) {
+    if ((e.def.colossus || e.def.specialist) && this.run.pressure) {
       rawDmg = siegeHit(e, rawDmg, this.time, noRecurse);
     } else if (this.run.routed && !noRecurse && rawDmg>0 && !e.def.specialist && !(e.breakUntil>this.time)) {
       // An exhausted rear guard still needs direct hits to finish. Rate-limit
@@ -1742,6 +1743,7 @@ export class Game {
       // Gentle menu background animation
       if (this.state === 'menu') {
         this.renderer.scroll += 95 * dt;
+        this.renderer.beltTravel = (this.renderer.beltTravel || 0) + BELT_SPEED * dt;
         this.renderer.updateCamera(W * 0.5, 0, 0);
       }
       return;
@@ -1749,7 +1751,7 @@ export class Game {
 
     this.audio.updateMusic(dt, true, this.overdrive > 0, !!this.boss, {
       draft: false,
-      wave: this.wave, world: this.run.world,
+      wave: this.wave, world: this.run.world, horde: this.run.mode==='horde',
       danger: this.dangerLevel,
       bossPhase: this.boss ? this.boss.phase : 0,
       hasColossus,
@@ -1776,12 +1778,14 @@ export class Game {
 
     this.renderer.scroll += (this.overdrive > 0 ? 280 : 145) * dt;
 
-    // Power-up timers
+    // The bridge motion replaces the normal .7 s intermission. Don't spend
+    // more of a hard-earned boost while the next enemies are still offstage.
+    const buffDt=this.run.shift?.moving ? dt*this.run.shift.buffRate : dt;
     for (const k of Object.keys(this.powers)) {
-      if (this.powers[k] > 0) this.powers[k] = Math.max(0, this.powers[k] - dt);
+      if (this.powers[k] > 0) this.powers[k] = Math.max(0, this.powers[k] - buffDt);
     }
     if (this.overdrive>0) {
-      this.overdrive=Math.max(0,this.overdrive-dt);
+      this.overdrive=Math.max(0,this.overdrive-buffDt);
       if(this.overdrive===0 && this.odCharge>=100)this.audio.overdriveReady?.();
     } else if (this.odPending>0 && this.odCharge<100) {
       const amount=Math.min(this.odPending,dt*((this.run.pressure ? 10 : 25)+Math.min(12,(this.stats.odCharge-1)*2)));
@@ -1792,8 +1796,8 @@ export class Game {
     this.swapCd=Math.max(0,this.swapCd-dt);
     this.drawTime=Math.max(0,this.drawTime-dt);
     this.drawWindow=Math.max(0,this.drawWindow-dt);
-    this.quickdraw=Math.max(0,this.quickdraw-dt);
-    if (this.freshArsenal > 0) this.freshArsenal = Math.max(0, this.freshArsenal - dt);
+    this.quickdraw=Math.max(0,this.quickdraw-buffDt);
+    if (this.freshArsenal > 0) this.freshArsenal = Math.max(0, this.freshArsenal - buffDt);
     if (this.delayedBlasts.length > 0) {
       for (let i = this.delayedBlasts.length - 1; i >= 0; i--) {
         const db = this.delayedBlasts[i];
@@ -1806,7 +1810,7 @@ export class Game {
       }
     }
     if (this.comboTimer > 0) {
-      this.comboTimer -= dt;
+      this.comboTimer -= buffDt;
       if (this.comboTimer <= 0) this.combo = 0;
     }
 
@@ -1912,9 +1916,12 @@ export class Game {
     this._updateEnemyBullets(dt);
     this._updateHazards(dt);
 
-    // Gates & Pickups
+    // The tread and the gates share the same distance, including the
+    // acceleration after a clear. Neither advances during hitstop or pause.
+    const step = beltStep(this,dt);
+    this.renderer.beltTravel = (this.renderer.beltTravel || 0) + step;
     for (let i = this.gates.length - 1; i >= 0; i--) {
-      const claimed = this.gates[i].update(dt, this);
+      const claimed = this.gates[i].update(dt, this, step);
       if (claimed) {
         this.audio.gateClaim(claimed.weapon ? claimed.rar : -1);
         this.run.gates++;
@@ -2187,17 +2194,21 @@ export class Game {
           }
           return;
         }
-        // Don't leave a successful build waiting for a distant unclaimed gate.
-        for (const gate of this.gates) gate.y=Math.max(gate.y,this.squad.y-220);
+        previewDeck(this);
+        // Keep the same last-gate window, including the ordinary intermission,
+        // on the stationary deck. Never move the belt under a live reward.
+        if(this.run.shift)this.phaseTimer+=INTERMISSION_SECONDS;
       }
     } else if (this.phase === 'checkpoint') {
       this.phaseTimer-=dt;
       if (!this.gates.length || this.phaseTimer<=0) {
         this.phase = 'intermission';
-        this.phaseTimer = 0.7;
+        startCrossing(this);
+        this.phaseTimer = this.run.shift ? CROSSING_SECONDS : INTERMISSION_SECONDS;
       }
     } else if (this.phase === 'intermission') {
       this.phaseTimer -= dt;
+      moveDeck(this);
       if (this.phaseTimer <= 0) this._nextWave();
     }
   }
@@ -2255,7 +2266,7 @@ export class Game {
     this.spawnSpark(b.x, gp.y, 30, b.rgb, .9);
     if (leveled) {
       this.maxGateTier = Math.max(this.maxGateTier, gp.slot.tier || 0);
-      this.addFloatText(gp.cx, gp.y, 96, 'GATE EVOLVED', '#ffd23f', 18);
+      gp.slot.evolvedUntil = this.time + .82;
       this.spawnRing(gp.cx, gp.y, 70, [1, .85, .25], .35);
     }
   }
@@ -2764,7 +2775,7 @@ export class Game {
 
   render(input) {
     const r = this.renderer;
-    if(this.run?.split)r.bank=Math.sign(laneBounds(this,laneAt(this,this.squad.x)).centre-W/2);
+    if(this.run?.split || this.run?.shift?.moving)r.bank=focusBank(this.squad.x);
     r.beginFrame();
 
     if (this.state !== 'menu') {

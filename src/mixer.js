@@ -1,6 +1,6 @@
 import { banks, rate } from '../assets/audio/cues.js';
 
-// Prepare samples as the three downloads arrive. Newer browsers can make
+// Prepare samples as the downloads arrive. Newer browsers can make
 // AudioBuffers before the gesture, without opening a playback device.
 const cache = new Map();
 function fetchBank(id) {
@@ -20,11 +20,12 @@ function fetchBank(id) {
 }
 
 function decode(id, pcm, ctx) {
+  const sampleRate=banks[id].sampleRate??rate;
   const samples = new Map();
   for (const [name, cuts] of Object.entries(banks[id].cues)) {
     const clips = cuts.map(([start, length]) => {
-      const buffer = ctx ? ctx.createBuffer(1, length, rate)
-        : new AudioBuffer({ numberOfChannels: 1, length, sampleRate: rate });
+      const buffer = ctx ? ctx.createBuffer(1, length, sampleRate)
+        : new AudioBuffer({ numberOfChannels: 1, length, sampleRate });
       const channel = buffer.getChannelData(0);
       for (let i = 0; i < length; i++) channel[i] = pcm[start + i] / 32768;
       return buffer;
@@ -106,12 +107,12 @@ function room(ctx, input, output) {
 function hall(ctx, input, output) {
   const random = generator(5317);
   const rate = ctx.sampleRate;
-  const ir = ctx.createBuffer(2, Math.round(rate * 1.83), rate);
-  const darken = Math.exp(-4 / rate), damp = Math.exp(-3.58 / rate);
+  const ir = ctx.createBuffer(2, Math.round(rate * 2.8), rate);
+  const darken = Math.exp(-2.8 / rate), damp = Math.exp(-2.46 / rate);
   const start = Math.ceil(.029 * rate);
   for (let ch = 0; ch < 2; ch++) {
     const data = ir.getChannelData(ch);
-    let hi = 0, lo = 0, air = .48, level = .035;
+    let hi = 0, lo = 0, air = .48, level = .029;
     for (let i = start; i < data.length; i++) {
       const t = i / rate - .029;
       const noise = random() * 2 - 1;
@@ -259,11 +260,12 @@ export class Mixer {
     // notch leaves the line of the synth audible under continuous fire.
     this.scoreSpace = ctx.createBiquadFilter();
     this.scoreSpace.type = 'peaking';
-    this.scoreSpace.frequency.value = 1210;
+    this.scoreSpace.frequency.value = 840;
     this.scoreSpace.Q.value = .63;
     this.edge.connect(this.scoreSpace).connect(this.warningSpace).connect(this.playField);
+    this.weaponTrim = bus(ctx, this.edge);
     this.channel = {
-      weapon: bus(ctx, this.edge),
+      weapon: bus(ctx, this.weaponTrim),
       danger: bus(ctx, this.playField),
       world: bus(ctx, this.combatDuck),
       alert: bus(ctx, this.lowCut),
@@ -280,25 +282,28 @@ export class Mixer {
     this.scoreFilter.Q.value = -5;
     const presence = ctx.createBiquadFilter();
     presence.type = 'peaking';
-    presence.frequency.value = 1320;
+    presence.frequency.value = 920;
     presence.Q.value = .69;
-    presence.gain.value = 1.87;
+    presence.gain.value = 1.32;
     this.scoreFilter.connect(presence).connect(this.musicDuck);
-    this.channel.music = bus(ctx, this.scoreFilter, 1.18);
+    this.channel.music = bus(ctx, this.scoreFilter, 1.42);
     this.pumpBus = bus(ctx, this.channel.music);
     this.hall = bus(ctx);
     hall(ctx, this.hall, bus(ctx, this.pumpBus, .48));
+    // A deeper send for acoustic ensembles. Both feed the same stereo
+    // impulse response, keeping convolution cost constant on phones.
+    this.nave=bus(ctx,this.hall,1.62);
     this.echo = bus(ctx);
     this.echoReturn = bus(ctx, this.pumpBus);
     this.taps = [];
     for (const [stereo, beats] of [[-.84, .75], [.84, 1.5]]) {
-      const delay = ctx.createDelay(1);
+      const delay = ctx.createDelay(1.5);
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 3200;
+      filter.frequency.value = 2450;
       filter.Q.value = -3;
       this.taps.push({ delay, beats });
-      delay.delayTime.value = beats * 60 / 126;
+      delay.delayTime.value = beats * 60 / 96;
       this.echo.connect(delay).connect(filter);
       filter.connect(bus(ctx, delay, .18));
       const side = ctx.createStereoPanner();
@@ -306,6 +311,12 @@ export class Mixer {
       filter.connect(side).connect(bus(ctx, this.echoReturn, stereo < 0 ? .32 : .21));
     }
     this.applyLevels();
+  }
+
+  endPhrase(at){
+    // Roll the preceding ensemble into the room as the next downbeat
+    // arrives. A long held pedal must not sound under the new harmony.
+    for(const voice of this.voices.music)this.release(voice,.23,at);
   }
 
   syncEcho(bpm, at) {
@@ -413,7 +424,7 @@ export class Mixer {
   // tracked on the audio clock, even if a slow frame delays onended callbacks.
   voice(name, volume, {
     group = 'world', pitch = 1, pan = 0, jitter = 0, delay = 0, at = this.now,
-    loop = false, offset = 0, duration = 0, send = false, pulse = false,
+    loop = false, offset = 0, duration = 0, send = false, pulse = false, tail = .032,
   } = {}) {
     if (!this.active || (this.solo && group!=='weapon') ||
         (group === 'music' && (!this.musicOn || !this.mix.score))) return;
@@ -443,14 +454,18 @@ export class Mixer {
       panner.pan.value = clamp(pan, -1, 1);
       amp.connect(panner).connect(out);
     } else amp.connect(out);
-    if (send === 'hall') amp.connect(this.hall);
+    if (send === 'nave') amp.connect(this.nave);
+    else if (send === 'hall') amp.connect(this.hall);
     else if (send) amp.connect(this.echo);
     const length = loop ? Infinity : (clip.duration - offset) / speed;
     const end = start + (duration ? Math.min(length, duration) : length);
     const voice = { source, amp, panner, start, end, name };
     pool.push(voice);
     source.start(start, offset);
-    if (duration && duration < length) this.release(voice, .032, Math.max(start, end - .032));
+    if (duration && duration < length) {
+      const fade=Math.min(tail,duration*.5);
+      this.release(voice,fade,end-fade);
+    }
     return voice;
   }
 

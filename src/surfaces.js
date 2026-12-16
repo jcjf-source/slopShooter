@@ -182,6 +182,7 @@ export function deckMaterial(belt, anisotropy, uniforms) {
       varying vec3 vWorld;
       uniform vec3 uArc, uRift;
       uniform float uTime, uFlare, uSplit, uBank;
+      uniform vec4 uRifts;
       uniform vec4 uBurst;
       uniform vec3 uHit;
     ` + shader.fragmentShader.replace('#include <emissivemap_fragment>', `
@@ -189,7 +190,7 @@ export function deckMaterial(belt, anisotropy, uniforms) {
       vec2 p = vWorld.xz + normal.xy * 16.;
       float glints = max(0.,1.04-roughnessFactor);
       glints *= glints;
-      float x = uSplit>.5 ? abs(abs(p.x)-211.) : abs(p.x + 140.);
+      float x = min(abs(p.x-uRifts.x), abs(p.x-uRifts.z)+max(0.,103.-uRifts.w)*1.65);
       float width = 36. + (p.y + 1120.)*.068;
       float light = exp(-x / width) * exp(-abs(p.y + 885.)*.0023);
       float rim = exp(-max(0.,325. - abs(p.x))*.043);
@@ -198,7 +199,8 @@ export function deckMaterial(belt, anisotropy, uniforms) {
         uRift * light * (.65 + uFlare)
         + uArc * rim * .8
         + uHit * blink*blink*uBurst.w);
-      if(uSplit>.5) {
+      if(uSplit>.48) {
+        float unfold=smoothstep(.48,.99,uSplit);
         // Keep selection on the steel itself. Running lights flow away
         // from the squad towards the rift on the currently targeted bank.
         float bank=abs(vWorld.x)<88.?0.:sign(vWorld.x);
@@ -211,9 +213,9 @@ export function deckMaterial(belt, anisotropy, uniforms) {
         float dash=1.-smoothstep(.84,1.,abs(sin(vWorld.x*.14)));
         vec3 tint=mix(vec3(1.,.32,.046),vec3(.065,1.22,1.59),lit);
         float combat=step(.5,abs(bank));
-        totalEmissiveRadiance += combat*tint*(rail*(.22+lit*(.28+1.35*pulse))
+        totalEmissiveRadiance += unfold*combat*tint*(rail*(.22+lit*(.28+1.35*pulse))
           +band*dash*.86 + chevron*lit*(1.-step(62.,abs(abs(vWorld.x)-211.)))*1.46);
-        totalEmissiveRadiance += lit*vec3(.03,.22,.29)*glints;
+        totalEmissiveRadiance += unfold*lit*vec3(.03,.22,.29)*glints;
       }
       ${belt ? `
         float emit = smoothstep(.22,.46,diffuseColor.g - diffuseColor.r);

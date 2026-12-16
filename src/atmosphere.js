@@ -76,7 +76,8 @@ const scatter = `
   uniform sampler2D uDepth,uNoise;
   uniform mat4 uInverse;
   uniform vec3 uEye, uMist, uArc, uRift;
-  uniform float uTime, uFlare, uDrive, uSplit;
+  uniform float uTime, uFlare, uDrive;
+  uniform vec4 uRifts;
   void main() {
     float z=texture2D(uDepth,vUv).x;
     vec4 end=uInverse*vec4(vUv*2.-1.,z*2.-1.,1.);
@@ -95,8 +96,10 @@ const scatter = `
       float edge=smoothstep(270.,800.,abs(p.x));
       float altitude=1.-smoothstep(-90.,570.,p.y);
       float d=(.3+mist)*altitude*(.18+.82*edge);
-      vec2 k=uSplit>.5 ? vec2(abs(p.x)-211.,p.y-103.) : p.xy-vec2(-139.,159.);
-      float beam=exp(-abs(p.z+1060.)*.0026-length(k)*.0054);
+      vec2 a=p.xy-uRifts.xy, b=p.xy-uRifts.zw;
+      // The lift is occluded until the second rift clears the deck.
+      b.y+=min(0.,uRifts.w-103.)*-1.5;
+      float beam=exp(-abs(p.z+1060.)*.0026-sqrt(min(dot(a,a),dot(b,b)))*.0054);
       float shafts=pow(max(0.,sin((p.x-.65*p.y-p.z*.14)*.0105+1.1)),7.);
       float spots=exp(-abs(abs(p.x)-342.)*.015-abs(p.y-30.)*.008);
       float density=stride*(.000129*d+.000021);
