@@ -19,10 +19,10 @@
     }
   </script>
   <link rel="modulepreload" href="./assets/vendor/three.js">
-  <link rel="stylesheet" href="./styles.css?v=2026.12.16.1">
+  <link rel="stylesheet" href="./styles.css?v=2026.12.16.2">
   <script>
     (function () {
-      var APP_VER = '2026.12.16.1';
+      var APP_VER = '2026.12.16.2';
       if (location.protocol === 'file:') return;
       fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -38,6 +38,73 @@
   </script>
 </head>
 <body>
+  <div id="boot">
+    <div class="bootPanel">
+      <img src="./assets/wordmark.svg" alt="Slop Shooter">
+      <div class="bootLine"><span role="status" id="bootLabel">Loading game</span><span id="bootPercent"></span></div>
+      <div id="bootMeter" role="progressbar" aria-label="Game loading" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+      <button id="bootRetry" hidden onclick="location.reload()">Retry</button>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const panel = document.getElementById('boot');
+      const meter = document.getElementById('bootMeter');
+      const label = document.getElementById('bootLabel');
+      const percent = document.getElementById('bootPercent');
+      const retry = document.getElementById('bootRetry');
+      let value = 0, stopped = false;
+      function update(next, text) {
+        if (stopped || !panel.isConnected || next <= value) return;
+        value = next;
+        retry.hidden = true;
+        meter.setAttribute('aria-valuenow', next);
+        meter.firstElementChild.style.width = next + '%';
+        label.textContent = text;
+        percent.textContent = next + '%';
+      }
+      function failed() {
+        if (value === 100) return;
+        stopped = true;
+        clearTimeout(slow);
+        assets?.disconnect();
+        label.textContent = 'Game failed to load';
+        retry.hidden = false;
+      }
+      window.addEventListener('error', failed);
+      const slow = setTimeout(() => {
+        label.textContent = 'Still loading?';
+        retry.hidden = false;
+      }, 15000);
+      update(8, 'Loading game');
+      panel.querySelector('img').decode?.().then(() => update(18, 'Loading engine')).catch(() => {});
+      const assets = window.PerformanceObserver && new PerformanceObserver(entries => {
+        for (const entry of entries.getEntries()) {
+          if (entry.name.endsWith('/assets/vendor/three.js')) update(44, 'Loading game systems');
+        }
+      });
+      assets?.observe({type:'resource', buffered:true});
+      window.boot = {
+        update, failed,
+        async finish(sky, sound) {
+          stopped = false;
+          clearTimeout(slow);
+          window.removeEventListener('error', failed);
+          assets?.disconnect();
+          update(80, 'Loading sector');
+          // Optional downloads can finish in the background on slow connections.
+          const limit = new Promise(resolve => setTimeout(resolve, 1500));
+          await Promise.race([sky, limit]);
+          update(92, 'Loading audio');
+          await Promise.race([sound, limit]);
+          update(100, 'Ready');
+          panel.classList.add('loaded');
+          document.getElementById('menu').inert = false;
+          setTimeout(() => panel.remove(), 320);
+        }
+      };
+    })();
+  </script>
   <canvas id="glCanvas"></canvas>
   <canvas id="uiCanvas"></canvas>
 
@@ -110,7 +177,7 @@
     </div>
   </div>
 
-  <main id="menu">
+  <main id="menu" inert>
     <div class="keyArt"></div>
     <div class="ash" aria-hidden="true"></div>
     <header class="mast">
@@ -273,6 +340,6 @@
     </div>
   </section>
 
-  <script type="module" src="./src/main.js?v=2026.12.16.1"></script>
+  <script type="module" onerror="window.boot?.failed()" src="./src/main.js?v=2026.12.16.2"></script>
 </body>
 </html>

@@ -564,7 +564,16 @@ class UIController {
 // ============================================================================
 // Bootstrap & Loop
 // ============================================================================
-window.addEventListener('DOMContentLoaded', () => {
+window.addEventListener('DOMContentLoaded', async () => {
+  window.boot.update(60, 'Preparing graphics');
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  startGame().catch(error => {
+    window.boot.failed();
+    console.error(error);
+  });
+});
+
+async function startGame() {
   const glCanvas = document.getElementById('glCanvas');
   const uiCanvas = document.getElementById('uiCanvas');
 
@@ -892,4 +901,5 @@ window.addEventListener('DOMContentLoaded', () => {
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
-});
+  await window.boot.finish(renderer.world?.skyReady, audio.loading);
+}

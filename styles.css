@@ -1170,3 +1170,18 @@ body:not(.reduced) #hWeaponIcon img,body:not(.reduced) #swapIcon img{animation:k
   #overMenu .resultGoals span{padding-block:5px;font-size:11px}
   #overMenu .resultGoals i{font-size:14px}
 }
+
+/* Startup uses the same cover and type as the hangar. */
+#boot{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;background:linear-gradient(#04111d66,#04111dce 65%,#04111dfa),#07131b url("./assets/vanguard.webp") 68% center/cover;transition:opacity .16s .13s}
+#boot.loaded{opacity:0;pointer-events:none}
+.bootPanel{width:min(80vw,420px,95vh);text-align:center;filter:drop-shadow(0 4px 14px #0009)}
+.bootPanel img{width:88%;height:clamp(70px,29vh,210px);object-fit:contain;margin-bottom:min(5vh,32px)}
+.bootLine{display:flex;justify-content:space-between;font:800 16px var(--display);letter-spacing:.07em;text-transform:uppercase;margin-bottom:9px}
+#bootPercent{color:var(--ice);font-variant-numeric:tabular-nums}
+#bootMeter{height:14px;background:#081722;border:1px solid #8de8f585;padding:2px;transform:skewX(-15deg)}
+#bootMeter div{height:100%;background:linear-gradient(90deg,#ff5926,#ffbe53);box-shadow:0 0 14px #ff832977;transition:width .12s ease-out;position:relative;overflow:hidden}
+#bootMeter div::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,#fff9,transparent);animation:scanBoot 1.3s infinite}
+@keyframes scanBoot{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+#bootRetry{margin-top:20px;background:var(--fire);color:var(--ink);padding:12px 32px;clip-path:var(--cut)}
+#bootRetry[hidden]{display:none}
+@media(prefers-reduced-motion:reduce){#boot,#bootMeter div{transition:none}#bootMeter div::after{animation:none}}
