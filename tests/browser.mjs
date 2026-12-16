@@ -152,6 +152,15 @@ async function interact(browser,origin,width,height,dpr) {
   await act('#hangarFooter [data-range]');
   await tick(2);
   assert.deepEqual(await get(()=>[game.run.split,game.renderer.split,game.gates[0].cx]),[true,true,320]);
+  // One instanced field and two armoured posts per prize. Charge travels
+  // through the instance data, with no new material for a gate hit.
+  assert.deepEqual(await get(()=>{
+    const slot=game.gates[0].slot;
+    slot.charge=slot.chargeReq*.5;
+    simulate();
+    const r=game.renderer, fields=r.fields;
+    return [fields.isInstancedMesh,fields.count,r.meshes.gate_post.count,fields.geometry.attributes.state.getY(0)];
+  }),[true,1,2,.5]);
   assert.equal(await page.locator('#trialTarget').textContent(),'Twin rifts');
   await checkVisible(['#frontL','#frontC','#frontR']);
   await get(()=>{game.squad.y=421;});
@@ -290,11 +299,36 @@ async function interact(browser,origin,width,height,dpr) {
   // Drive the real HUD and scene through the first three-wave review.
   await get(()=>{
     game.enemies.length=0;
-    game.startWave(2);game.startWave(3);game.startWave(4);
+    game.startWave(2);game.startWave(3);
+    game.spawnQueue.length=game.gates.length=0;
+    game.squad.x=106;game.squad.y=683;
+    game.hitstop=game.squad.dashTimer=0;
+    window.advanceDeck=seconds=>{
+      const input={axis:()=>({x:0,y:0}),touch:{active:false},pointer:{}};
+      for(let j=0;j<Math.round(seconds*60);j++)game.update(1/60,input);
+      game.ui.updateHud(game,true);
+    };
+    window.advanceDeck(.66);
   });
-  await tick(2);
+  await tick();
   await checkVisible(['#frontL','#frontC','#frontR','#btnPause']);
-  assert.deepEqual(await get(()=>game.renderer.world.layouts.map(root=>root.visible)),[false,true]);
+  const bridge=await get(()=>game.renderer.bridge);
+  assert.ok(bridge>.3 && bridge<.65);
+  assert.match(await page.locator('#fieldNote').textContent(),/Twin Rifts/);
+  if(touch)await act('#frontR');else await page.keyboard.press('l');
+  await get(()=>advanceDeck(.19));
+  assert.ok(await get(()=>game.run.goTo==='right' && game.squad.x>128));
+  const stopped=await get(()=>game.renderer.bridge);
+  await act('#btnPause');
+  await tick(3);
+  assert.equal(await get(()=>game.renderer.bridge),stopped);
+  await act('#btnResume');
+  await get(()=>advanceDeck(.64));
+  await tick();
+  assert.deepEqual(await get(()=>[game.wave,game.run.goTo,game.renderer.bridge,
+    game.renderer.world.uniforms.uRifts.value.x]),[4,'right',1,-211]);
+  assert.equal(await page.locator('#banner.show').count(),0);
+  await checkVisible(['#frontL','#frontC','#frontR','#btnPause']);
   assert.equal(await page.locator('#hAdapt').textContent(),'Threat 1/5');
   await act('#frontR');
   assert.equal(await get(()=>game.run.goTo),'right');
@@ -314,7 +348,7 @@ async function interact(browser,origin,width,height,dpr) {
   else await act('[data-route="1"]');
   await state('playing');
   assert.equal(await get(()=>game.run.route.dangerous),true);
-  assert.deepEqual(await get(()=>game.renderer.world.layouts.map(root=>root.visible)),[true,false]);
+  assert.deepEqual(await get(()=>[game.renderer.bridge,game.renderer.world.uniforms.uRifts.value.x]),[0,-140]);
   assert.equal(await get(()=>game.run.goTo),null);
   await get(()=>{game.kills=25;});
   await act('#btnPause');

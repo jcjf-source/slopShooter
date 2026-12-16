@@ -54,6 +54,21 @@ export function events(add) {
     .noise(.004, .24, .69, 5190, 808, { q: 6.1, motion: .14, rate: 14 })
     .sweep(.009, .217, .184, 1540, 931, { glide: .038, fm: 1.26, vibrato: .051, wobble: 34 }));
 
+  // Hydraulic rails. A slow spool and two damped latches line up with the
+  // conveyor reaching its stops. Keep this well below the warning cues.
+  add('gantry',new Patch(1.49)
+    .layer(.04,1.18,.43,(t,x)=>{
+      const slide=sin(Math.PI*x);
+      const drive=turn*(48*t+26*(t-1.18*sin(turn*x)/turn));
+      return slide*(sin(drive)+.47*sin(2.02*drive)+.14*sin(6*drive+.3*sin(19*drive)));
+    })
+    .noise(.03,1.19,.62,201,498,{glide:.64,q:1.45,attack:.6,decay:1.28,tremolo:.34,rate:25,release:.47})
+    .noise(.14,.97,.38,3460,630,{glide:.52,q:1.12,attack:.34,decay:.97,release:.43})
+    .sweep(1.12,.34,.73,172,53,{glide:.029,partials:thick,decay:.075})
+    .clink(1.12,.34,.48,1.82)
+    .clink(1.18,.22,.41,1.48)
+    .reflections([[.039,.19],[.096,.11]],1600),{highpass:51,lowpass:3350,drive:1.51});
+
   // Movement and power
   add('rush', new Patch(.497)
     .noise(0, .357, .72, 6320, 317, { q: 1.53, attack: .049, decay: .14, glide: .081 })

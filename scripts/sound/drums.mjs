@@ -1,27 +1,27 @@
-import { Patch, sin, turn, hz } from './patch.mjs';
+import { Patch, sin, turn, hz, random } from './patch.mjs';
 import { analogue, lowpass } from './synth.mjs';
 
 function kick(crushed) {
-  const duration = crushed ? .52 : .39;
+  const duration = crushed ? .54 : .47;
   // Start with a sharp tap, fall onto the drum head and settle one semitone
   // below A1. Integrate the envelopes so the sweep has no phase resets.
   const fall = (t, height, speed) => height * (1 - Math.exp(-speed * t)) / speed;
-  const head = t => turn * (51 * t + fall(t, 1080, 555) + fall(t, 145, 75) + fall(t, 26, 14));
+  const head = t => turn * (49 * t + fall(t, 1010, 575) + fall(t, 159, 83) + fall(t, 27, 16));
   const drum = new Patch(duration)
     .layer(0, duration, .94, t => {
       const p = head(t);
-      return (sin(p) + .17 * sin(2 * p + .48)) * Math.exp(-t * (crushed ? 6 : 8.9));
+      return (sin(p) + .235 * sin(2 * p + .48) + .116 * sin(3 * p)) * Math.exp(-t * (crushed ? 6.8 : 7.2));
     }, .00022, .088)
     .noise(.0005, .021, .82, 7960, 1520, { q: 1.53, decay: .004 })
     .sweep(.0005, .027, .41, 4130, 437, { ratio: .886, fm: 1.7, glide: .0033 });
   if (crushed) {
     const mid = lowpass(1.36);
-    drum.layer(.009, .46, .55, t => {
+    drum.layer(.009, .46, .34, t => {
       const p = head(t + .009);
       const x = Math.tanh(9 * (sin(2 * p) + .44 * sin(3 * p + .7)));
       return mid(x, 490 + 5200 * Math.exp(-12 * t)) * Math.exp(-t * 6);
     }, .021, .102);
-    drum.noise(.003, .245, .44, 3070, 530, { q: 1.67, decay: .051 });
+    drum.noise(.003, .245, .25, 3070, 530, { q: 1.67, decay: .051 });
   }
   return drum;
 }
@@ -43,9 +43,27 @@ function cymbal(length, decay, open) {
     .sweep(0, .025, .19, 11780, 5530, { glide: .004, ratio: .38, fm: 2.54 });
 }
 
+// A low tuned shell and a short burst of snare wire excite a gated room.
+// Print the tail into the hit so its decay doesn't wash across the next beat.
+function gatedSnare() {
+  const air=lowpass(.72), body=lowpass(1.14,true), noise=random(95102);
+  return new Patch(.55)
+    .sweep(0,.264,1.09,346,168,{glide:.012,partials:[[1.96,.24],[2.82,.13]],decay:.083,grit:1.43})
+    .sweep(.001,.169,.43,761,298,{glide:.007,decay:.047})
+    .noise(.002,.194,1.12,4890,1430,{q:1.16,grit:1.83,decay:.071})
+    .noise(.011,.317,.67,6760,2370,{q:.88,decay:.106,tremolo:.22,rate:92})
+    .noise(.021,.246,.49,943,453,{q:1.63,decay:.079})
+    .layer(.023,.297,1.14,(t,x)=>{
+      const n=noise()*2-1;
+      const v=air(n,3930-2070*x)+.93*body(n,618+131*sin(56*t));
+      return v*(.73+.12*sin(171*t)+.07*sin(274*t))*Math.exp(-2.5*t);
+    },.023,.036)
+    .reflections([[.012,-.26],[.026,.27],[.042,.196],[.055,-.143],[.097,.081]],3410);
+}
+
 export function drums(add) {
   add('kick', kick(false), { highpass: 29, drive: 2.16 });
-  add('piston', kick(true), { highpass: 32, drive: 2.95, lowpass: 9730 });
+  add('piston', kick(true), { highpass: 28, drive: 2.41, lowpass: 8710 });
   const clap = new Patch(.313);
   for (const [at, strength] of [[0, 1], [.009, .75], [.022, .94], [.029, .67]]) {
     clap.noise(at, .027, strength, 1810, 963, { q: 2, decay: .0066 })
@@ -56,14 +74,15 @@ export function drums(add) {
     .noise(.026, .25, .37, 6350, 3590)
     .reflections([[.012, -.26], [.024, .18], [.038, .16]], 5600),
     { highpass: 464, drive: 1.92 });
-  add('snare', new Patch(.42)
-    .sweep(0, .237, .87, 407, 188, { glide: .009, partials: [[2, .16], [2.92, .13]], decay: .071 })
-    .sweep(.002, .13, .39, 760, 329, { glide: .006 })
-    .noise(.001, .15, .82, 4130, 1650, { grit: 1.81 })
-    .noise(.014, .38, .58, 7440, 2730, { tremolo: .26, rate: 77, q: 1.2, decay: .091 })
-    .noise(.025, .29, .44, 1274, 640, { q: 1.47 })
-    .reflections([[.018, .24], [.036, -.21], [.056, .19], [.091, -.13], [.143, .089]], 5970),
-    { drive: 1.83, highpass: 118 });
+  add('snare',gatedSnare(), {drive:1.92, highpass:96,lowpass:9850});
+  // A deep electronic rim shot for the slower, more open verses.
+  add('rim',new Patch(.612)
+    .sweep(0,.32,.89,441,181,{glide:.008,decay:.068,partials:[[1.83,.29],[2.56,.18]]})
+    .sweep(.004,.255,.57,939,358,{glide:.013,decay:.041})
+    .noise(.001,.17,.7,7480,3180,{q:1.1,decay:.042})
+    .noise(.03,.448,.43,5680,956,{glide:.11,q:1.56,decay:.144,release:.16})
+    .reflections([[.019,-.28],[.037,.24],[.068,.17],[.121,-.15],[.196,.09]],3240),
+    {highpass:131,drive:1.74,lowpass:7940});
   add('hat', cymbal(.079, .016, false), { highpass: 5140 });
   add('openHat', cymbal(.283, .076, true), { highpass: 4570 });
   add('shake', new Patch(.157)

@@ -465,6 +465,8 @@ function threats() {
       <img width="100" height="100" src="./assets/kits/${id}.webp" alt="">
       <div><span class="kitTitle"><b>${name}</b><small>${wave}</small></span>
       <span class="text">${desc}</span></div></article>`).join('')}
+    <article class="tile"><span class="kitTitle">${icon('cross')}<b>Landing armour</b></span>
+      <span class="text">The four specialists arrive with segmented health bars. Stun them or cut the Leech’s link to break their armour early. Once the bar turns white, every hit deals full damage.</span></article>
     <article class="tile"><span class="kitTitle">${icon('cross')}<b>Twin rifts</b></span>
       <span class="text">From wave 4, tap a lane or press J / K / L. Shoot down the centre for gates. Earn five medals on each side where fewer than 12 troops cross the line.</span></article>
     <article class="tile" style="--c:#ffcb6e"><span class="kitTitle">${icon('horde')}<b>Adaptation</b></span>

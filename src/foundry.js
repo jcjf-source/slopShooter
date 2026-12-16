@@ -1,7 +1,7 @@
 import { SECTORS } from './routes.js';
 import * as THREE from 'three';
 import { TWIN, STANDARD } from './lanes.js';
-import { DIVIDER_Y_MAX, clamp } from './utils.js';
+import { DIVIDER_Y_MAX, clamp, lerp } from './utils.js';
 import { deckMaterial, noiseTexture, studioProbe } from './surfaces.js';
 
 // Sky, accent, rift, key, haze and precipitation for each ten-wave sector.
@@ -26,6 +26,7 @@ function makeUniforms() {
     uRift: {value: new THREE.Color(WORLDS[0][2])},
     uMist: {value: new THREE.Color(WORLDS[0][4])},
     uSplit: {value:0}, uBank: {value:0},
+    uRifts: {value:new THREE.Vector4(-140,158,211,-312)},
     uTime: {value: 0}, uFlare: {value: 0}, uDrive: {value: 0},
     uBurst: {value: new THREE.Vector4(0,0,145,0)}, uHit: {value: new THREE.Color(1,1,1)},
     uPan: {value: new THREE.Vector2(0,1)}, uWeather: {value: 0},
@@ -122,20 +123,35 @@ class Batch {
     const m = new THREE.Matrix4().compose(new THREE.Vector3(x,y,z),q,new THREE.Vector3(w,h,d));
     this.items.push([m,new THREE.Color(color)]);
   }
-  put(scene, mat, geo = new THREE.BoxGeometry(), shadow=false) {
+  // Every moving part has the same rotation at both stops. Only translation
+  // and scale vary, so its matrix components can be interpolated directly.
+  put(scene, mat, target, geo = new THREE.BoxGeometry()) {
     const mesh = new THREE.InstancedMesh(geo,mat,this.items.length);
-    this.items.forEach(([m,c],i) => { mesh.setMatrixAt(i,m); mesh.setColorAt(i,c); });
-    mesh.castShadow=shadow;
-    mesh.receiveShadow=shadow;
+    const moves=[];
+    this.items.forEach(([m,c],i) => {
+      mesh.setMatrixAt(i,m);
+      mesh.setColorAt(i,c);
+      const end=target.items[i][0].elements;
+      for(let k=0;k<16;k++) {
+        const start=m.elements[k];
+        if(end[k]!==start)moves.push(i*16+k,start,end[k]-start);
+      }
+    });
     scene.add(mesh);
-    return mesh;
+    const full=this.items.length, count=this.count??full;
+    const data=mesh.instanceMatrix.array;
+    return t=>{
+      mesh.count=t>0?full:count;
+      if(!moves.length)return;
+      for(let i=0;i<moves.length;i+=3)data[moves[i]]=moves[i+1]+moves[i+2]*t;
+      mesh.instanceMatrix.needsUpdate=true;
+    };
   }
 }
 
-function structure(scene, split, props) {
+function structure(split) {
   const metal = new Batch(), ribs = new Batch(), lights = new Batch(), hot = new Batch();
   const dark='#222b38', steel='#667581', edge='#98a1a0', enamel='#d87530', base='#18232e';
-  const {char, lamps, reactor}=props;
   const span=2440, mid=0;
   // Underdeck, chamfered parapets, inset signal tracks, tension braces.
   metal.add(0,-36,mid,648,64,span,base);
@@ -172,18 +188,18 @@ function structure(scene, split, props) {
   const core=split?0:199;
   const spacing=split?63:98.5;
   const tracks=split ? [TWIN.left.max,TWIN.centre.min,TWIN.centre.max,TWIN.right.min] :
-    [STANDARD.left.max,STANDARD.right.min];
-  for (const edge of tracks) {
+    [STANDARD.left.max,STANDARD.right.min,645,673];
+  for (const [i,edge] of tracks.entries()) {
     const x=edge-320;
-    metal.add(x,3,(end+far)*.5,7,6,end-far,steel);
-    hot.add(x,7,(end+far)*.5,2,2,end-far,'#ffcf86');
-    for(let z=end-6;z>far;z-=86)metal.add(x,7,z,9,7,12,base);
-    if(split) {
-      // Recessed titanium guides continue through the crossover.
-      for(let z=end+24;z<925;z+=67) {
-        metal.add(x,1,z,6,2,41,base);
-        lights.add(x,2,z,3,1,20,'#879298');
-      }
+    const recess=!split && i>=2 ? -13:0;
+    metal.add(x,3+recess,(end+far)*.5,7,6,end-far,steel);
+    hot.add(x,7+recess,(end+far)*.5,2,2,end-far,'#ffcf86');
+    for(let z=end-6;z>far;z-=86)metal.add(x,7+recess,z,9,7,12,base);
+    // Retract the crossover guides into the floor on a single front.
+    const lift=split?0:-3;
+    for(let z=end+24;z<925;z+=67) {
+      metal.add(x,1+lift,z,6,2,41,base);
+      lights.add(x,2+lift,z,3,1,20,'#879298');
     }
   }
   for (const s of [-1,1]) {
@@ -202,14 +218,14 @@ function structure(scene, split, props) {
   metal.add(core,29,-1095,spacing*2,57,32,base);
   for(let j=0;j<3;j++) lights.add(core,17+j*11,-1076,spacing*1.5,4,4,'#96c3cc');
   // The same ring assembly fits both the full-size and paired portals.
-  for(const origin of split?[-211,211]:[-140]) {
-    const scale=split?.65:1;
-    const y=158*scale;
-    const disk=props.rift.clone();
-    disk.position.set(origin,y,-1070);
-    disk.scale.setScalar(scale);
-    if(origin>0)disk.rotation.z=Math.PI;
-    scene.add(disk);
+  for(const origin of [split?-211:-140,211]) {
+    // The second assembly rises from below the deck after the belt moves.
+    // Omit all of its instances when the lift is completely retracted.
+    const second=origin>0;
+    if(second){ metal.count=metal.items.length; hot.count=hot.items.length; }
+    const lift=second&&!split ? -RIFT_TRAVEL : 0;
+    const scale=split||second ? .65 : 1;
+    const y=158*scale+lift;
     for (let i=0;i<48;i++) {
       const a=i*Math.PI/24;
       const arc=(batch,r,w,h,d,z,col)=>batch.add(origin+r*scale*Math.sin(a),y+r*scale*Math.cos(a),z,w*scale,h*scale,d,col,-a);
@@ -224,7 +240,7 @@ function structure(scene, split, props) {
     }
     for (const s of [-1,1]) {
       const x=origin+s*192*scale;
-      const mount=(batch,offset,h,z,w,height,d,c,roll=0)=>batch.add(x+offset*s*scale,h*scale,z,w*scale,height*scale,d,c,roll);
+      const mount=(batch,offset,h,z,w,height,d,c,roll=0)=>batch.add(x+offset*s*scale,h*scale+lift,z,w*scale,height*scale,d,c,roll);
       mount(metal,0,72,-1049,58,150,68,dark);
       mount(metal,0,32,-1046,75,60,88,steel);
       for(let k=0;k<7;k++) {
@@ -236,14 +252,38 @@ function structure(scene, split, props) {
       mount(hot,40,352,-1060,12,9,12,'#ffffff');
     }
   }
-  metal.put(scene,char);
-  ribs.put(scene,char,new THREE.CylinderGeometry(.5,.5,1,8));
-  lights.put(scene,lamps);
-  hot.put(scene,reactor);
-
+  return {metal,ribs,lights,hot};
 }
 
-function deck(scene, split, floor, belt) {
+const RIFT_TRAVEL=416;
+
+function bridge(scene,props,floor,belt,u) {
+  const a=structure(false), b=structure(true);
+  const parts=[
+    a.metal.put(scene,props.char,b.metal),
+    a.ribs.put(scene,props.char,b.ribs,new THREE.CylinderGeometry(.5,.5,1,8)),
+    a.lights.put(scene,props.lamps,b.lights),
+    a.hot.put(scene,props.reactor,b.hot),
+  ];
+  const left=props.rift, right=props.rift.clone();
+  right.rotation.z=Math.PI;
+  right.scale.setScalar(.65);
+  scene.add(left,right);
+  const plate=deck(scene,floor,belt);
+  return t=>{
+    for(const move of parts)move(t);
+    plate(t);
+    const size=lerp(1,.65,t);
+    left.position.set(lerp(-140,-211,t),158*size,-1070);
+    left.scale.setScalar(size);
+    right.visible=t>0;
+    right.position.set(211,158*.65-RIFT_TRAVEL*(1-t),-1070);
+    u.uRifts.value.set(left.position.x,left.position.y,right.position.x,right.position.y);
+    u.uSplit.value=t;
+  };
+}
+
+function deck(scene, floor, belt) {
   function slab(x, z, width, length, y, mat, pitch) {
     const g = new THREE.PlaneGeometry(width,length,18,1);
     g.rotateX(-Math.PI/2);
@@ -260,21 +300,27 @@ function deck(scene, split, floor, belt) {
     mesh.position.set(x,y,z);
     mesh.receiveShadow=true;
     scene.add(mesh);
+    return mesh;
   }
-  if(split) {
-    for(const b of [TWIN.left,TWIN.right]) {
-      slab(b.centre-320,0,b.max-b.min,2440,0,floor,375);
-      const x=b===TWIN.left?b.max+14:b.min-14;
-      slab(x-320,(1200+DIVIDER_Y_MAX)/2,28,1200-DIVIDER_Y_MAX,0,floor,375);
-    }
-    slab(0,0,TWIN.centre.max-TWIN.centre.min,2440,0,floor,375);
-    slab(0,0,119,2440,.65,belt,216);
-    return;
-  }
-  slab(-139.5,0,371,2440,0,floor,375);
-  slab(199.5,0,251,2440,0,floor,375);
-  slab(60,(1200+DIVIDER_Y_MAX)/2,28,1200-DIVIDER_Y_MAX,0,floor,375);
-  slab(199.5,0,188,2440,.65,belt,216);
+  const end=(1200+DIVIDER_Y_MAX)*.5, length=1200-DIVIDER_Y_MAX;
+  const left=slab(-139.5,0,371,2440,0,floor,375);
+  const centre=slab(199.5,0,251,2440,0,floor,375);
+  const right=slab(211,0,218,2440,0,floor,375);
+  const west=slab(60,end,28,length,0,floor,375);
+  const east=slab(88,end,28,length,0,floor,375);
+  const conveyor=slab(199.5,0,188,2440,.65,belt,216);
+  return t=>{
+    left.position.x=lerp(-139.5,-211,t);
+    left.scale.x=lerp(1,218/371,t);
+    west.position.x=lerp(60,-88,t);
+    centre.position.x=conveyor.position.x=199.5*(1-t);
+    centre.scale.x=lerp(1,148/251,t);
+    conveyor.scale.x=lerp(1,119/188,t);
+    east.visible=right.visible=t>0;
+    east.position.x=lerp(339,88,t);
+    right.position.x=lerp(353,211,t);
+    right.scale.x=Math.max(.0001,t);
+  };
 }
 
 // Windblown embers, rain and ion snow use a single GPU particle system.
@@ -339,16 +385,10 @@ export class Foundry {
       lamps:new THREE.MeshBasicMaterial(), reactor:new THREE.MeshBasicMaterial(),
       rift:portal(u),
     };
-    // Share the PBR maps, material programs and portal disk. Only the current
-    // layout enters the renderer, including the depth and shadow passes.
-    this.layouts=[false,true].map(split=>{
-      const root=new THREE.Group();
-      deck(root,split,floor,this.belt);
-      structure(root,split,this.props);
-      root.visible=!split;
-      scene.add(root);
-      return root;
-    });
+    // One set of GPU buffers for both formations. No new materials,
+    // geometry allocation or scene duplication when a second front opens.
+    this.positionBridge=bridge(scene,this.props,floor,this.belt,u);
+    this.positionBridge(0);
     this.snow=weather(scene,u);
     this.hemisphere=new THREE.HemisphereLight('#cce6fe','#847663',.86);
     const sun=this.sun=new THREE.DirectionalLight('#ffdbab',2.1);
@@ -369,10 +409,8 @@ export class Foundry {
     this.pulse=0;
   }
 
-  setSplit(split) {
-    this.layouts[0].visible=!split;
-    this.layouts[1].visible=split;
-    this.uniforms.uSplit.value=Number(split);
+  setSplit(amount) {
+    if(this.uniforms.uSplit.value!==amount)this.positionBridge(amount);
   }
 
   select(index) {
@@ -422,7 +460,7 @@ export class Foundry {
     this.rim.intensity=1.54+od*.42;
     this.props.lamps.color.copy(u.uArc.value).multiplyScalar(2.45+.38*Math.cos(r.time*3.4));
     this.props.reactor.color.copy(u.uRift.value).multiplyScalar(3.2+u.uFlare.value*2);
-    const shift=(r.time*68/216)%1;
+    const shift=((r.beltTravel||0)/216)%1;
     this.belt.map.offset.y=this.belt.normalMap.offset.y=this.belt.roughnessMap.offset.y=shift;
     this.snow.geometry.setDrawRange(0,r.qualityLevel===0?130:r.qualityLevel===1?320:600);
   }

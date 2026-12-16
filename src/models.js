@@ -354,23 +354,7 @@ export function buildLauncherGeometry() {
 }
 
 // ============================================================================
-// 6. Metallic Gate Post (origin at base y=0, height=1)
-// ============================================================================
-export function buildGatePostGeometry() {
-  const parts = [];
-  const metal = [0.68, 0.74, 0.80];
-  const cap = [0.85, 0.90, 0.95];
-  const base = [0.42, 0.46, 0.52];
-
-  parts.push(bakePart(new THREE.BoxGeometry(1.35, 0.08, 1.35), { pos: [0, 0.04, 0], color: base }));
-  parts.push(bakePart(new THREE.CylinderGeometry(0.45, 0.50, 0.88, 8), { pos: [0, 0.50, 0], color: metal }));
-  parts.push(bakePart(new THREE.CylinderGeometry(0.54, 0.48, 0.08, 8), { pos: [0, 0.96, 0], color: cap }));
-
-  return mergeParts(parts);
-}
-
-// ============================================================================
-// 7. Utility Primitives (normalized [0..1] height, origin at y=0)
+// 6. Utility Primitives (normalized [0..1] height, origin at y=0)
 // ============================================================================
 export function buildBoxGeometry() {
   const g = new THREE.BoxGeometry(1, 1, 1);

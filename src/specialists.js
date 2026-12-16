@@ -128,11 +128,14 @@ class Specialist extends Enemy {
     // beat the cast. Avoid both one-hit erasures and unkillable late stragglers.
     const rank=g.run.pressure?.rank||0;
     const power=clamp(g._buildDps()*4,1,1e230)*Math.sqrt(g.stats.bossDmg)*(1+Math.min(.4,g.dronePower*.035));
-    const seconds=g.wave===3?1.55:1.79+.20*rank;
-    this.maxHp=this.hp=clamp(this.maxHp,power*seconds,power*3.2);
-    // In later sectors a whole formation can hit in a single step. Adapt
-    // to sustained threat, leaving the benefit of each new upgrade intact.
-    this.impactScale=1-.165*rank*clamp((g.wave-16)/25,0,1);
+    const seconds=this.def.duration+.58+.13*rank;
+    this.maxHp=this.hp=clamp(this.maxHp,power*seconds,power*(seconds+.58));
+    // A single set of landing plates catches overlapping shots and splash.
+    // Time, a stun or severing the tether opens it. The plates never return
+    // on a second cast, even when the player's build changes mid-fight.
+    this.guard=this.def.duration+1;
+    this.impactScale=.92-.06*rank;
+    this.exposed=false;
     this.hitTint=this.def.color.map(c=>.23+c*.77);
     this.maxLive=maxLive;
     this.escort=[];
@@ -175,6 +178,15 @@ class Specialist extends Enemy {
       g.spawnRing(this.x,this.y,85,this.def.glow,.31);
       g.addFloatText(this.x,this.y,102,'LINK CUT','#92fff7',16);
     }
+    if(!this.exposed){
+      this.guard=Math.max(0,this.guard-dt);
+      if(this.stunTimer>0 || !this.guard){
+        this.exposed=true;
+        this.guard=0;
+        g.spawnRing(this.x,this.y,73,this.def.glow,.26);
+        g.renderer.flash?.(this.x,this.y,this.def.glow,1.35);
+      }
+    }
     return super.update(dt,g);
   }
 
@@ -205,7 +217,9 @@ class Specialist extends Enemy {
         }
       } else {
         this.atkCd=.54;
-        this.windup=Math.max(0,this.windup-dt*slow);
+        // Ice still delays a cast, but a slow applied by every pellet
+        // should not keep an active link or rally winding up indefinitely.
+        this.windup=Math.max(0,this.windup-dt*(.68+.32*slow));
         if(this.siphon>0)this.siphon=this.windup;
         if(this.windup<=0){
           if(this.kind==='leech')this.drain(g);
@@ -291,6 +305,14 @@ class Specialist extends Enemy {
     const c=this.flash>0?this.hitTint:this.slow>0||g.powers.freeze>0?[.4,.8,1]:d.color;
     r.pushMesh(d.mesh,this.x,this.y,lift,this.scaleX,this.scaleY,this.scaleZ,rot,...c,1,
       this.flash>0?1.8:.74,0,swing*.05,swing*.84);
+    if(!this.exposed){
+      const radius=this.radius+11;
+      for(const side of [-1,1]){
+        const x=this.x+side*radius;
+        r.pushStreak(x,this.y,lift+this.scaleY*.55,0,0,1,4,this.scaleY*.62,...d.glow,.84);
+        r.pushGlow(x,this.y,lift+this.scaleY*.56,21,...d.glow,.64);
+      }
+    }
     const progress=1-this.windup/d.duration;
     r.pushGlow(this.x,this.y,lift+this.scaleY*.7,24+progress*8,...d.glow,.67);
     // While jumping the only ring should be the marked landing zone.
@@ -372,13 +394,16 @@ export function drawSortie(ui,ctx,g){
   ctx.textAlign='center';ctx.textBaseline='middle';
   const detail=subtitle?f+1:0;
   const w=Math.max(ctx.measureText(label).width,ctx.measureText(subtitle).width)+19, h=f+11+detail;
-  for(let i=0;i<6;i++){
-    // Prefer stacking above the model, then slide away from the gate
-    // column. A short landscape view has no room above the HUD.
-    const offset=i<2?0:i<4?w*.59:w*.99;
-    const cx=clamp(p.x+(p.x<ui.w/2?-offset:offset),w/2+5,ui.w-w/2-5);
-    const cy=p.y-h*.5-(i%2)*(h+4);
-    if(cy-h*.5<59)continue;
+  // A tracking camera can project the left combat lane to the right of
+  // screen centre. Follow the actual lane when moving around gate labels.
+  const side=g.run.split && x>W*.5 ? 1 : -1;
+  const top=g.run.split && ui.small && ui.h>535 ? 98 : 59;
+  const base=clamp(p.y-h*.5,top+h*.5,ui.h-h*.5-(ui.small&&ui.h>535?146:76));
+  for(let i=0;i<12;i++){
+    const offset=i<2?0:i<4?w*.59:i<6?w:i<8?-w*.6:i<10?-w:ui.w;
+    const cx=clamp(p.x+side*offset,w/2+5,ui.w-w/2-5);
+    const cy=base-(i%2)*(h+4);
+    if(cy-h*.5<top)continue;
     if(!ui._reserve(cx,cy,w,h))continue;
     if(i){
       ctx.strokeStyle=color;ctx.lineWidth=1.2;ctx.beginPath();
@@ -393,7 +418,13 @@ export function drawSortie(ui,ctx,g){
     if(unit){
       const left=cx-w/2+6;
       ctx.fillStyle='#522847';ctx.fillRect(left,cy+h/2-5,w-12,3);
-      ctx.fillStyle='#fff';ctx.fillRect(left,cy+h/2-5,(w-12)*clamp(unit.hp/unit.maxHp,0,1),3);
+      ctx.fillStyle=unit.exposed?'#fff':def.ink;
+      ctx.fillRect(left,cy+h/2-5,(w-12)*clamp(unit.hp/unit.maxHp,0,1),3);
+      if(!unit.exposed){
+        // Armoured health is segmented. A plain white bar means full damage.
+        ctx.fillStyle='#102231';
+        for(let j=1;j<5;j++)ctx.fillRect(left+(w-12)*j/5-1,cy+h/2-5,2,3);
+      }
     }
     break;
   }

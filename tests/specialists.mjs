@@ -1,9 +1,26 @@
 import assert from 'node:assert/strict';
 import { fixture, stationary } from './fixture.mjs';
 import { specialist } from '../src/legion.js';
-import { planSortie, tickSortie } from '../src/specialists.js';
+import { planSortie, tickSortie, drawSortie } from '../src/specialists.js';
 import { planFlank } from '../src/flanks.js';
 import { splitWave, TWIN } from '../src/lanes.js';
+
+// With the camera following a squad at the left rail, even a Bellkeeper
+// in the left lane can project right of centre. Its warning must still fit
+// beside a stack of centre/right prizes and below the HUD.
+for(const split of [false,true])for(const y of [62,320]){
+  const printed=[];
+  const ctx=new Proxy({
+    measureText:t=>({width:t.length*6}),fillText:t=>printed.push(t),
+  },{get:(o,k)=>o[k]??(()=>{})});
+  const ui={small:true,w:384,h:832,
+    renderer:{project:()=>({x:214,y})},_plate(){},
+    _reserve:(x,y,w,h)=>x+w/2<245 && y-h/2>=(split?98:59),
+  };
+  const unit={x:210,y:0,windup:.8,hp:80,maxHp:100};
+  drawSortie(ui,ctx,{run:{split,sortie:{stage:'active',unit,kind:'bellkeeper'}}});
+  assert.deepEqual(printed,['SILENCE THE BELL','BELLKEEPER  0.8s']);
+}
 
 const original=Math.random;
 const roster=['custodian','harrier','leech'];
@@ -77,6 +94,49 @@ function remove(g,u){
   g._damageEnemy(u,u.maxHp*100);
   assert.equal(g.run.sortie,null);
   assert.ok(!g.enemies.includes(u));
+}
+// The landing guard catches overlapping fire from the first appearance.
+for(const rate of [20,30,60,120]){
+  for(const n of [3,7,8,11]){
+    const [g,u]=deploy(n,1800,g=>{
+      g.run.flank=null;
+      g.run.sortie=planSortie(g.run,n);
+    });
+    const full=u.maxHp;
+    const duration=u.def.duration;
+    const time=g.time;
+    assert.ok(!u.exposed && u.guard>duration);
+    for(let i=0;i<rate;i++){
+      g.time=time+i/rate;
+      g._damageEnemy(u,full*.65/rate,0,false);
+      g._damageEnemy(u,full*.65/rate,0,true);
+      step(g,u,1,rate);
+    }
+    assert.ok(u.hp>0 && u.hp<full,'An incidental volley erased '+u.kind);
+    step(g,u,Math.ceil((duration+.05)*rate),rate);
+    assert.ok(u.exposed);
+    const hp=u.hp;
+    g._damageEnemy(u,full*.01);
+    assert.ok(Math.abs((hp-u.hp)/full-.01)<1e-6,'Landing guard did not drop');
+    step(g,u,rate*3,rate);
+    assert.ok(u.exposed,'A second cast reset the guard');
+  }
+}
+{
+  const [g,u]=deploy(3);
+  // Focused damage can interrupt even the very first rally.
+  for(let frame=0;u.hp>0 && frame<100;frame++){
+    g.time+=1/60;
+    step(g,u,1);
+    g._damageEnemy(u,u.maxHp*5/60);
+  }
+  assert.ok(u.hp<=0 && !u.rallied);
+}
+{
+  const [g,u]=deploy(7);
+  u.stunTimer=.4;
+  step(g,u,1);
+  assert.ok(u.exposed && !u.landing);
 }
 assert.equal(deploy(3,0)[0].run.sortie,null);
 {

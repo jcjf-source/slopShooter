@@ -16,7 +16,7 @@ export class Jukebox {
   }
 
   open() {
-    this.index=this.g.audio.trackOverride??(this.g.state==='paused'?this.g.run.world:0);
+    this.index=this.g.audio.trackOverride??(this.g.state==='paused'?this.g.audio.score.style??this.g.run.world:0);
     this.boss=false;
     this.error='';
   }
@@ -99,7 +99,7 @@ export class Jukebox {
         <div class="cover" style="--cover:url('${art(i)}')">
           <div class="audioStatus" role="status">${status}</div>
           <canvas id="spectrum" width="384" height="56" aria-hidden="true"></canvas>
-          <small>${number(i)} &nbsp; / &nbsp; ${BIOMES[i].name}</small>
+          <small>${number(i)} &nbsp; / &nbsp; ${track.genre}</small>
           <strong>${track.title}</strong>
         </div>
         <div class="listen">
@@ -107,8 +107,8 @@ export class Jukebox {
           <button data-music="version" aria-pressed="${this.boss}">${icon('skull')} Boss mix</button>
           <button data-music="pin" aria-pressed="${pinned}">${icon(pinned?'check':'music')} ${pinned?'Pinned':'Pin in game'}</button>
         </div>
-        <p>${a.trackOverride==null?'Pin a track to play it in every sector.':
-          TRACKS[a.trackOverride].title+' plays in every sector.'}</p>
+        <p>${a.trackOverride==null?'Horde changes tracks on waves 5 and 8 of each sector. Pin one to keep it.':
+          TRACKS[a.trackOverride].title+' plays throughout the run.'}</p>
       </div>
       <div class="setList">${TRACKS.map((t,j)=>`
         <button data-music="${j}" aria-pressed="${j===a.previewIndex}" class="${i===j?'current':''}">

@@ -7,7 +7,7 @@ The runtime is plain ES modules. The repository contains the prepared files, so 
 | Command | Purpose |
 | --- | --- |
 | `npm run vendor` | Rebuild the local Three.js module, loader, fonts and licence files after changing the Three.js imports or versions |
-| `npm run sound` | Regenerate three mono PCM banks and the hashed cue table from the synthesis patches in `scripts/sound/` |
+| `npm run sound` | Regenerate four mono PCM banks and the hashed cue table from the synthesis patches in `scripts/sound/` |
 | `npm run portraits` | Render kit and enemy portraits from the game models. Use `node scripts/portraits.mjs --enemies` for the Codex alone |
 | `npm run test:all` | Run logic, range, rendering budget, progression, audio and interaction checks |
 | `npm run stress` | Measure the CPU time of a fixed 1,800-target encounter in Node |
@@ -48,19 +48,19 @@ The Horde test unlocks the starting kits and allows weapon gates. For a separate
 
 ### Endless Horde checks
 
-- `node tests/lanes.mjs` checks split-wave scheduling, movement around the divider, in-flight shots, gate ownership, front rewards and all six kits. It also reproduces the last wave stalling against a knocked-back Brute.
-- `node tests/specialists.mjs` checks the Custodian rally, Harrier jump, Leech tether and Bellkeeper pulse at multiple frame rates.
+- `node tests/lanes.mjs` checks split-wave scheduling, movement around the divider, in-flight shots, gate ownership, front rewards and all six kits. At 20, 30, 60 and 120 updates per second it exercises the crossing in both directions, pause, boost timers and divider clearance. Extra cases cover gate spacing and timing on a fast clear with up to four outstanding rewards, late gate collection, lane orders during the crossing and cleanup of a knocked-back Brute.
+- `node tests/specialists.mjs` checks the Custodian rally, Harrier jump, Leech tether and Bellkeeper pulse at multiple frame rates. It exercises burst resistance, vulnerability after stun or severing a tether, and expiry of the one-use landing armour.
 - `node tests/pressure.mjs` checks delayed adaptation, recovery after losses, temporary boosts, supply limits, siege hull damage and warp support.
 - `node tests/balance-sim.mjs --mode=meta --runs=5 --max-wave=24 --json` compares five spending strategies using the same series of seeds. This includes the actual career payouts and purchases. A result at the test cap indicates that the pilot reached the cap.
 - Set `MID_ACCOUNT=1` or `MAX_ACCOUNT=1` for upgraded playthroughs. Leave both unset to run without permanent upgrades.
 
 ## Sound checks
 
-The banks contain original 44.1 kHz patches. Their content hashes are part of the URLs. Attack variations, mechanical follow-through, rotary and beam loops, hit textures, sector ambience and the adaptive score share a limited number of voices per bus. Combat, loot, music and visual randomness use separate streams.
+The arsenal, events and electronic instruments use 44.1 kHz samples. The cathedral bank holds synthesized choir syllables and five organ stops, filtered and downsampled to 22.05 kHz. Each bank declares its sample rate in the generated cue table. Their content hashes are part of the URLs. Attack variations, mechanical follow-through, rotary and beam loops, hit textures, sector ambience and the adaptive score share a limited number of voices per bus. Combat, loot, music and visual randomness use separate streams.
 
 `node tests/audio.mjs solo live tour overdrive --write` produces a stock comparison, a combat excerpt, a tour of the seven scores and a 36-second all-mod stress mix. The six-weapon order is Pulse Rifle, Gatling Storm, Scatter Cannon, Hyper Railgun, Cluster Pods and Prism Beam. The stock, phone and mod renders use three seconds per weapon. Overdrive uses two seconds per setup across three passes. Additional tests check silent intervals, cue cancellation during swaps, repeated impact requests, maximum voice counts and peak levels. The offline renders leave system playback and volume untouched.
 
-For the soundtrack sampler run `node tests/audio.mjs sampler --write`. To hear complete game arrangements, run `node tests/audio.mjs track0 boss0 track4 --bars=128 --write`. Indices run from 0 to 6. The live controls and the offline renders use the same Web Audio graph. `node tests/score.mjs` also checks full arrangements under ordinary, Colossus, draft, boss and Overdrive conditions.
+Run `node tests/audio.mjs chapters --write` to hear the first seven Horde track changes at 30 updates per second with ambience, combat audio and boss entrances. For the soundtrack sampler run `node tests/audio.mjs sampler --write`. Use `node tests/audio.mjs crossing opening mobile --write` to hear both bridge movements and compare the opening on full-range and small-speaker settings. To hear complete game arrangements, run `node tests/audio.mjs track0 boss0 track4 --bars=128 --write`. Indices run from 0 to 6. The live controls and the offline renders use the same Web Audio graph. `node tests/score.mjs` also checks full arrangements under ordinary, Colossus, draft, boss and Overdrive conditions. It checks that each track keeps its own instruments, stays within the music voice budget and wraps without clock drift.
 
 ## Before sharing
 

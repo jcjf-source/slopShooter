@@ -1,5 +1,5 @@
 import { threatLabel } from './pressure.js';
-import { frontReadout, LEAK_LIMIT, FRONT_MEDALS } from './lanes.js';
+import { frontReadout, twinControls, LEAK_LIMIT, FRONT_MEDALS } from './lanes.js';
 import { SECTORS, routeProgress } from './routes.js';
 import { activeMod } from './mods.js';
 import { meterState } from './arsenal.js';
@@ -156,7 +156,7 @@ class UIController {
       this.el('pauseObjective').insertAdjacentHTML('beforeend',
         `<div><b>Threat ${threatLabel(p)}</b> · Next review on wave ${p.next}. ${p.rank===5?'A clean streak adds up to three extra armour levels (+).':'Low losses and rapid growth bring tougher enemies.'} Heavy losses ease the pressure.</div>`);
     }
-    if(r.split) {
+    if(twinControls(r)) {
       this.el('pauseObjective').insertAdjacentHTML('beforeend',
         `<div><b>Twin rifts</b> · Tap a lane or use J / K / L to move. Charge gates in the centre.${g.range?'':' Keep each side below '+LEAK_LIMIT+' crossings for +'+FRONT_MEDALS+' medals per side.'}</div>`);
     }
@@ -475,12 +475,14 @@ class UIController {
       this.setText('hAdapt','Threat '+threatLabel(pressure));
       threat.classList.toggle('high',pressure.rank>=3);
     }
-    const front=r.split?frontReadout(g):null;
+    const moving=r.shift?.moving;
+    const front=twinControls(r)?frontReadout(g):null;
     const line=this.el('frontLine');
     line.classList.toggle('hidden',!front);
+    line.classList.toggle('choosing',!!moving);
     if(front){
-      this.setText('frontLeft',front.left);
-      this.setText('frontRight',front.right);
+      this.setText('frontLeft',moving?'':front.left);
+      this.setText('frontRight',moving?'':front.right);
       line.dataset.focus=front.id;
       for(const button of line.children) {
         button.classList.toggle('enRoute',r.goTo===button.dataset.lane);
@@ -498,9 +500,20 @@ class UIController {
     this.el('hXp').style.transform='scaleX('+xp+')';
     const early=g.wave===1&&g.save.runs<=3&&!m;
     const touch=matchMedia('(pointer: coarse)').matches;
-    const note= g.phase==='intermission'?'Wave clear  /  '+fmtNum(g.kills)+' kills':
+    const change=r.shift;
+    const incoming=g.phase==='wave' && !g.boss && !g.spawnQueue.length && left>0 && left<=22 &&
+      r.nextSplit!=null && r.nextSplit!==r.split;
+    const note= change ? change.to ?
+        (moving?'Twin Rifts · Choose a side':'Next · Gates move to centre') :
+        (moving?'Single rift · Gates on right':'Next · Gates return right') :
+      g.phase==='intermission'?'Wave clear  /  '+fmtNum(g.kills)+' kills':
       r.flank?.stage==='warning'?'Clear marked enemies in 4s · +2 MK':
       r.flank?.stage==='active'?'Flank ×'+r.flank.left+' · '+r.flank.t.toFixed(1)+'s · +2 MK':
+      r.arrived && r.waveTime<3.4 ? r.split ?
+        (touch?'Tap a lane · Gates in centre':'J / K / L · Gates in centre') :
+        (g.boss?'Boss on left · Gates right':'Horde on left · Gates right') :
+      incoming && !front?.danger && !(r.fronts?.warning>r.waveTime) ?
+        (r.nextSplit?'Next · Twin Rifts · Gates centre':'Next · Single rift · Gates right') :
       front?.note ? front.note :
       (pressure?.changed||pressure?.extraChange) && r.waveTime<4.2 && r.waveTime>1.25 ?
         ((pressure.changed||pressure.extraChange)>0?'Horde adapting · Threat ':'Horde easing · Threat ')+threatLabel(pressure) :
@@ -722,7 +735,7 @@ async function startGame() {
     applyResize();
   });
   const moveTo=lane=>{
-    if(game.state!=='playing'||!game.run.split)return;
+    if(game.state!=='playing'||!twinControls(game.run))return;
     game.run.goTo=lane;
     input.touch.active=false;
   };

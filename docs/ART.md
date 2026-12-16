@@ -2,6 +2,10 @@
 
 Original backgrounds generated with the built-in image generation tool and encoded at source resolution as WebP for delivery. The 3D bridge, portal, fog, lights, HUD, icons and lettering are drawn by the game.
 
+## Reward gates
+
+The steel posts share the instanced armour material. A second instanced draw covers the glass and floor lights for every gate. The hit flash, charge segments and colour come from per-gate data. Reward symbols and text are drawn in screen space so their size stays readable at distance. Narrow landscape views with a single combat lane use the space beside the conveyor.
+
 ## Codex
 
 The five enemy portraits in `assets/kits/` are transparent renders of the original models in `src/legion.js`. The portrait script uses the in-game colours, scales and material tint masks. The soundtrack player reuses the seven sector panoramas and draws its spectrum from the music bus.

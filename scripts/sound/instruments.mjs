@@ -1,27 +1,34 @@
-import { Patch, sin, turn, hz } from './patch.mjs';
-import { analogue, lowpass, choir, organ } from './synth.mjs';
+import { Patch, sin, turn, hz, RATE } from './patch.mjs';
+import { analogue, lowpass } from './synth.mjs';
 import { drums } from './drums.mjs';
 
-// Bass samples are rooted at A1. A single sub oscillator stays phase-stable
-// under the detuned upper voices. The even partials carry bass onto phones.
+// Print the sub, octave saws and an overdriven midrange in parallel. The
+// low oscillator is never detuned. The moving midrange carries the riff
+// through a phone's high pass without needing another live voice.
 function bass(mode) {
-  const rolling = mode === 'motor', grit = mode === 'grind';
-  const length = rolling ? .94 : grit ? .54 : .41;
-  const f = hz(33);
-  const osc = analogue(grit ? [-16, -4, 9, 17] : [-5, 4], rolling ? .36 : .64);
-  const detune = analogue([-9, 12], .88);
-  const filter = lowpass(grit ? 1.74 : 1.12);
-  return new Patch(length).layer(0, length, 1, t => {
-    const attack = Math.exp(-t * (rolling ? 16 : 32));
-    const q = f * (1 + attack * (grit ? .13 : .024));
-    const p = turn * f * t;
-    const tone = osc(q * 2, .34 + .102 * sin(t * 9)) + .44 * detune(q * 4);
-    const bite = grit ? 880 + 2110 * attack + 509 * sin(t * 31)
-      : rolling ? 420 + 1350 * attack + 147 * sin(t * 13) : 280 + 2540 * attack;
-    const rasp = filter(Math.tanh(tone * (grit ? 2.8 : 1.28)), bite);
-    const body = .82 * sin(p) + .265 * sin(2 * p) + .127 * sin(3 * p + .36);
-    return (body + rasp * (grit ? .94 : .66)) * Math.exp(-t * (rolling ? 1.1 : grit ? 3.2 : 5.6));
-  }, .0034, .084);
+  const held=mode==='motor', torn=mode==='grind';
+  const length=held?1.59:torn?.85:.71;
+  const f=hz(33);
+  const saw=analogue(torn?[-14,-4,5,13]:[-7,0,7],.25,held?.11:.069);
+  const buzz=analogue([-17,1,19],.53,.143);
+  const cab=lowpass(.84), bite=lowpass(1.42,true), edge=lowpass(.81);
+  let p=0;
+  return new Patch(length).layer(0,length,1,t=>{
+    const pick=Math.exp(-t*(held?11:23));
+    const drift=sin(t*(held?4.6:9.2));
+    const q=f*(1+.073*Math.exp(-t*91)+.002*drift);
+    p+=turn*q/RATE;
+    const body=.92*sin(p)+.31*sin(2*p+.1)+.183*sin(3*p+.29);
+    const a=saw(q*2,.43+.11*drift);
+    const b=buzz(q*4,.31+.14*sin(t*10));
+    const raw=a+.46*b+.26*sin(3*p+.78*sin(2*p));
+    const drive=Math.tanh(raw*(torn?3.8:2.26)+body*.34);
+    const tone=cab(drive,(held?292:torn?752:481)+(held?660:torn?1660:1090)*pick+133*drift);
+    const rasp=bite(drive,395+(torn?190:90)*drift+625*pick);
+    const amp=edge(Math.tanh(tone*1.52+rasp*(torn?.81:.66)),torn?2260:1390);
+    const env=(.79+.21*pick)*Math.exp(-t*(held?.52:torn?1.44:1.22));
+    return (body*1.03+amp*(held?.49:torn?.82:.67))*env;
+  },.003,.109);
 }
 
 function acid(accent) {
@@ -37,7 +44,7 @@ function acid(accent) {
 }
 
 function brass() {
-  const low = analogue([-7, 0, 6], .13);
+  const low = analogue([-7, 0, 6], .13, .096);
   const high = analogue([-11, -4, 4, 13]);
   const growl = lowpass(1.53);
   return new Patch(1.46)
@@ -60,14 +67,14 @@ function strings() {
     .layer(0, 2.62, .83, t => {
       const f = hz(62) * (1 + .002 * sin(4.1 * t));
       const v = saw(f, .37 + .11 * sin(6 * t)) + .27 * air(f * 2);
-      return tone(v, 1180 + 550 * sin(t * 3.7) + 181 * sin(t * 10));
+      return tone(v, 824 + 380 * sin(t * 2.5) + 135 * sin(t * 7));
     }, .216, .44)
     .noise(.031, 2.51, .112, 3150, 1280, { q: 1.52, attack: .257, decay: 2.5, motion: .39, rate: .83, release: .73 })
     .reflections([[.012, .37], [.027, -.19], [.052, .16], [.116, .09]]);
 }
 
 function lead() {
-  const saw = analogue([-12, -6, 0, 4, 13], .29);
+  const saw = analogue([-12, -6, 0, 4, 13], .29, .113);
   const edge = analogue([-3, 5], .85);
   const tone = lowpass(1.04);
   return new Patch(1.65)
@@ -75,30 +82,49 @@ function lead() {
       const slide = .052 * Math.exp(-t * 78);
       const f = hz(69) * (1 - slide + .006 * sin(34 * t) * Math.min(1, t * 3));
       const v = saw(f, .28 + .19 * sin(t * 6)) + .38 * edge(f * .5);
-      const layer = tone(v, 1540 + 2240 * Math.exp(-t * 10) + 337 * sin(13 * t));
+      const layer = tone(v, 1210 + 1750 * Math.exp(-t * 8) + 321 * sin(6 * t));
       return Math.tanh(layer * 1.4) * Math.exp(-.78 * t);
     }, .023, .28)
     .reflections([[.017, -.25], [.031, .17], [.069, .116]]);
 }
 
-// A second lead for the opening theme. The lower saw and its bright octave
-// are printed together, so the octave still speaks over rapid fire even on
-// phones where the bass and the detuned low voices nearly disappear.
+// A slow unison bend into a low octave, with the fifth heard through a
+// resonant cabinet. The edge recedes after the attack, leaving the bass
+// space to articulate underneath sustained notes.
 function razor() {
-  const main = analogue([-11, -5, -2, 2, 7, 12], .27);
-  const upper = analogue([-17, -5, 4, 14], .39);
-  const tone = lowpass(1.31);
-  return new Patch(1.36)
-    .layer(0, 1.36, .73, t => {
-      const pitch = 1 - .032 * Math.exp(-t * 113) + .005 * sin(31 * t) * Math.min(1, t * 5);
-      const f = hz(62) * pitch;
-      const body = main(f, .44 + .16 * sin(6.7 * t));
-      const bite = upper(f * 2, .28 + .15 * sin(13 * t));
-      const input = body + (.66 + .25 * Math.exp(-t * 9)) * bite;
-      const cutoff = 2760 + 3240 * Math.exp(-t * 15) + 415 * sin(t * 21);
-      return tone(Math.tanh(input * 1.73), cutoff) * Math.exp(-.79 * t);
-    }, .009, .24)
-    .reflections([[.014, .21], [.028, -.147], [.053, .126]], 4700);
+  const lower=analogue([-12,-5,0,5,13],.31,.107);
+  const upper=analogue([-17,-6,3,19],.37,.181);
+  const tone=lowpass(1.12), cabinet=lowpass(.86);
+  return new Patch(2.36)
+    .layer(0,2.36,.79,t=>{
+      const slide=1-.094*Math.exp(-t*35)+.004*sin(28*t)*Math.min(1,t*2);
+      const f=hz(50)*slide;
+      const body=lower(f,.38+.13*sin(4.3*t));
+      const octave=upper(f*2,.32+.19*sin(7*t));
+      const input=body+.74*octave+.14*sin(turn*hz(50)*t*3);
+      const opening=1-Math.exp(-t*41);
+      const colour=1660+opening*(1830*Math.exp(-t*3.2)+680*sin(t*5.1));
+      const v=tone(Math.tanh(input*1.64),colour);
+      return cabinet(Math.tanh(v*1.35)+.18*body,3670)*Math.exp(-t*.51);
+    },.017,.44)
+    .reflections([[.009,.19],[.027,-.15],[.055,.17],[.12,.1]],2200);
+}
+
+// Detuned low strings through a resonant sweep, with a long downward bend
+// to land the end of a phrase. The pitch stays flat until the final third.
+function descent() {
+  const saw=analogue([-18,-8,1,11,19],.36);
+  const fifth=analogue([-7,2,8],.2);
+  const band=lowpass(1.32), cab=lowpass(.81);
+  return new Patch(2.24)
+    .layer(0,2.24,.83,t=>{
+      const f=hz(38)*(1-.045*Math.exp(-t*21)) * 2**(-(Math.max(0,t-1.37)**2.4));
+      const raw=saw(2*f)+.73*fifth(3*f)+.32*sin(turn*t*hz(38));
+      const colour=401+1930*(1-Math.exp(-t*14))*Math.exp(-t*1.52);
+      return cab(Math.tanh(2.21*band(raw,colour)),2710)*Math.exp(-t*.54);
+    },.051,.44)
+    .noise(.045,1.74,.178,1043,337,{attack:.14,q:1.12,motion:.24,rate:5})
+    .reflections([[.023,-.27],[.059,.31],[.093,.12],[.16,-.14]],1550);
 }
 
 function pluck(stab) {
@@ -128,6 +154,39 @@ function bell() {
     .reflections([[.024, .19], [.066, -.175], [.097, .14], [.159, .13]]);
 }
 
+// The lead opens with a scoop and a sharp filter envelope, melts into
+// narrow pulse waves and picks up vibrato only on longer held notes.
+function signal() {
+  const a=analogue([-18,-7,-3,2,8,17],.46,.123), b=analogue([-9,1,10],.61,.261);
+  const sweep=lowpass(1.2), high=lowpass(.93), nasal=lowpass(1.57,true);
+  return new Patch(2.14).layer(0,2.14,.71,t=>{
+    const bite=Math.exp(-t*9.5), width=.44+.21*sin(4.3*t);
+    const f=hz(60)*(1-.13*Math.exp(-t*57)+.011*sin(33.2*t)*Math.min(1,Math.max(0,(t-.154)*4)));
+    const raw=a(f,width)+b(.5*f,.37+.17*sin(9*t))*.71;
+    const filtered=sweep(raw,1490+3400*bite+555*sin(5.26*t));
+    const mid=nasal(raw,942+320*bite+176*sin(t*9));
+    return high(Math.tanh(1.51*filtered+.61*mid),4620)*Math.exp(-.59*t);
+  },.014,.31).reflections([[.008,-.18],[.021,.29],[.04,.139],[.061,-.11]],3910);
+}
+
+// Phase-locked sub and detuned fifth through a hard-clipped mid band.
+function claw(){
+  const a=analogue([-11,1,13],.36), b=analogue([-7,9],.12);
+  const scoop=lowpass(1.64,true), cone=lowpass(.81), fizz=lowpass(1.86,true);
+  const output=new Patch(1.18);
+  let phase=0;
+  return output.layer(0,1.18,.68,t=>{
+    const pick=Math.exp(-t*35);
+    const f=hz(38)*(1+.126*pick+.0017*sin(t*18));
+    phase+=turn*f/RATE;
+    const raw=a(f)+b(f*1.5)*.8+.57*sin(phase*2+.38*sin(phase*3));
+    const drive=Math.tanh(raw*5.3);
+    const grit=drive-.52*scoop(drive,649)+.48*fizz(drive,2100+1600*pick);
+    return (.53*sin(phase)+cone(Math.tanh(grit*2.15),1710+2100*pick+302*sin(t*17)))*Math.exp(-t*2.7);
+  },.003,.19).noise(.001,.062,.42,2930,707,{q:1.74,decay:.018})
+    .reflections([[.011,-.19],[.028,.15],[.089,.08]]);
+}
+
 function crystal() {
   const chime = new Patch(1.215);
   for (const [ratio, gain, decay] of [
@@ -146,21 +205,20 @@ function crystal() {
 // and clocks their envelopes. No oscillators run during gameplay.
 export function instruments(add) {
   drums(add);
-  add('bass', bass('pick'), { lowpass: 3780, drive: 1.43 });
-  add('motor', bass('motor'), { lowpass: 3430, drive: 1.45 });
-  add('grind', bass('grind'), { lowpass: 4180, drive: 1.71 });
+  add('bass', bass('pick'), { highpass: 26, lowpass: 3410, drive: 1.64 });
+  add('motor', bass('motor'), { highpass: 26, lowpass: 3050, drive: 1.54 });
+  add('grind', bass('grind'), { highpass: 27, lowpass: 3950, drive: 1.89 });
   add('acid', acid(false), { highpass: 78, drive: 1.63 });
   add('squelch', acid(true), { highpass: 77, drive: 1.92 });
   add('brass', brass(), { lowpass: 5070, drive: 1.79 });
   add('strings', strings(), { highpass: 149, lowpass: 4410, drive: 1.19 });
+  add('signal',signal(),{highpass:141,lowpass:6270,drive:1.42});
+  add('claw',claw(),{highpass:58,lowpass:4580,drive:1.73});
   add('saw', lead(), { highpass: 160, lowpass: 6400, drive: 1.46 });
-  add('razor', razor(), { highpass: 177, lowpass: 6640, drive: 1.28 });
+  add('razor', razor(), { highpass: 131, lowpass: 4160, drive: 1.38 });
+  add('descent', descent(), { highpass: 110, lowpass: 3410, drive: 1.67 });
   add('pluck', pluck(false), { highpass: 166, lowpass: 5900, drive: 1.48 });
   add('stab', pluck(true), { highpass: 139, lowpass: 5780, drive: 1.71 });
-  add('choir', choir(hz(50), false), { highpass: 122, lowpass: 4230, drive: 1.11 });
-  add('alto', choir(hz(62), false), { highpass: 158, lowpass: 4860, drive: 1.12 });
-  add('chant', choir(hz(50), true), { highpass: 132, lowpass: 4960, drive: 1.25 });
-  add('organ', organ(hz(50)), { highpass: 89, lowpass: 5310, drive: 1.26 });
   add('toll', bell(), { highpass: 120, lowpass: 5300, drive: 1.08 });
   add('crystal', crystal(), { highpass: 175, lowpass: 6800, drive: 1.2 });
 }
